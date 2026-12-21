@@ -8,7 +8,12 @@ import requests
 from flask import Blueprint, Response, jsonify, request, send_from_directory, stream_with_context
 
 from amazoe import __app_name__, __author__, __version__
-from amazoe.cache import create_job, get_job, remove_job_dir
+from amazoe.cache import (
+    create_job,
+    get_cached_result,
+    get_job,
+    remove_job_dir,
+)
 from amazoe.config import (
     CACHE_DIR,
     DEFAULT_FORMAT,
@@ -90,6 +95,40 @@ def api_download():
         )
     if fmt not in VALID_FORMAT_IDS:
         fmt = DEFAULT_FORMAT
+
+    # Instant cache hit (0 MB disk, 0 CPU, serves active 48h tmpfiles link immediately)
+    cached = get_cached_result(url, fmt)
+    if cached:
+        job = create_job()
+        job.update(
+            {
+                "status": "done",
+                "progress": 100,
+                "eta": "00:00",
+                "stage": "Ready (cached)",
+                "title": cached.get("title", ""),
+                "artist": cached.get("artist", ""),
+                "artwork_url": cached.get("artwork_url", ""),
+                "source": cached.get("source", "Amazon Music"),
+                "files": cached.get("files", []),
+                "quality_label": cached.get("quality_label", ""),
+                "requested_label": cached.get("requested_label", ""),
+                "quality_mismatch": cached.get("quality_mismatch", False),
+                "quality_note": cached.get("quality_note", ""),
+                "storage_mode": cached.get("storage_mode", "tmpfiles"),
+                "expires_at": cached.get("expires_at"),
+                "cache_hit": True,
+                "logs": "[Cache] Instant hit — returning active temporary link (zero server load).\n",
+            }
+        )
+        base_url = request.host_url.rstrip("/")
+        return jsonify(
+            {
+                "job_id": job["job_id"],
+                "cache_hit": True,
+                "status_url": f"{base_url}/api/status/{job['job_id']}",
+            }
+        )
 
     job = create_job()
     job_id = job["job_id"]

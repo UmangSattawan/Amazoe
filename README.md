@@ -37,7 +37,7 @@ If your selected quality (for example **FLAC 24-bit Hi-Res**) isn't available fo
 1. **Paste Amazon Music Link** — Drop any `music.amazon.*` track or album link.
 2. **Instant Preview** — `amazoe/preview.py` fetches album art, title, and artist via OpenGraph metadata.
 3. **Fetch with Smart Quality Fallback** — Runs the bundled **Antra** engine locked to `sources_enabled: ["amazon"]` for speed. Steps down cleanly (`lossless-24 → lossless-16 → source`) when a higher tier isn't available.
-4. **Clean Name, Upload & Wipe** — Strips leading track numbers (`01 -`, `02.`) while keeping all tags/artwork intact, uploads to **tmpfiles.org** (zero server disk kept), streams exact spaced filenames through `/api/save`, and deletes local temp files immediately.
+4. **Clean Name, 48h Cache, Upload & Wipe** — Strips leading track numbers (`01 -`, `02.`) while keeping all tags/artwork intact, uploads to **tmpfiles.org** (**48-hour** link, zero server disk kept), caches metadata in both browser `localStorage` & server RAM for instant repeat downloads, streams exact spaced filenames through `/api/save`, and deletes local temp files immediately.
 
 ---
 
@@ -116,7 +116,7 @@ pnpm build
 | `AMAZOE_CACHE_MAX_AGE` | `600` | Auto-clean threshold for temp files (seconds) |
 | `AMAZOE_ENGINE_TIMEOUT` | `110` | Per-attempt engine timeout (seconds) |
 | `AMAZOE_TMPFILES_ENABLED` | `1` | Offload finished tracks to `tmpfiles.org` (`0` disables) |
-| `AMAZOE_TMPFILES_EXPIRE` | `3600` | Temporary link expiration in seconds (`60`–`172800`) |
+| `AMAZOE_TMPFILES_EXPIRE` | `172800` | Temporary link expiration in seconds (`60`–`172800`, default 48 hours) |
 
 ---
 

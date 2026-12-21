@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from amazoe.cache import (
     cleanup_old_cache,
     remove_job_dir,
     resolve_job_dir,
+    set_cached_result,
     update_eta,
 )
 from amazoe.config import (
@@ -386,6 +388,30 @@ def run_download_job(job_id: str, url: str, fmt: str, base_url: str) -> None:
                         job,
                         "[Cleanup] Local server temp file deleted (0 MB kept on server).",
                     )
+                expires_in = (
+                    int(file_entries[0].get("expires_in_sec") or TMPFILES_EXPIRE_SECONDS)
+                    if all_offloaded
+                    else 600
+                )
+                expires_at = time.time() + expires_in
+                if all_offloaded:
+                    set_cached_result(
+                        url,
+                        fmt,
+                        {
+                            "title": job.get("title", ""),
+                            "artist": job.get("artist", ""),
+                            "artwork_url": job.get("artwork_url", ""),
+                            "source": job.get("source", "Amazon Music"),
+                            "files": file_entries,
+                            "quality_label": q_summary["actual_quality"],
+                            "requested_label": q_summary["requested_label"],
+                            "quality_mismatch": q_summary["quality_mismatch"],
+                            "quality_note": q_summary["quality_note"],
+                            "storage_mode": "tmpfiles",
+                        },
+                        ttl_sec=expires_in,
+                    )
                 _set_job_fields(
                     job,
                     files=file_entries,
@@ -394,6 +420,7 @@ def run_download_job(job_id: str, url: str, fmt: str, base_url: str) -> None:
                     requested_label=q_summary["requested_label"],
                     quality_mismatch=q_summary["quality_mismatch"],
                     quality_note=q_summary["quality_note"],
+                    expires_at=expires_at,
                     progress=100,
                     eta="00:00",
                     stage="Done",

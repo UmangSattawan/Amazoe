@@ -1,4 +1,4 @@
-"""In-memory job state, bounded log buffers, ETA estimator, and cache cleanup."""
+"""In-memory job state, 48h link cache, bounded logs, ETA estimator, and cleanup."""
 
 import gc
 import shutil
@@ -19,6 +19,57 @@ JOBS: dict[str, dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
 DOWNLOAD_LOCK = threading.Semaphore(1)  # 1 active job protects low-RAM environments
 
+# Lightweight metadata-only cache of active tmpfiles.org links (0 bytes on disk)
+LINK_CACHE: dict[str, dict[str, Any]] = {}
+LINK_CACHE_LOCK = threading.Lock()
+MAX_CACHED_LINKS = 200
+
+
+def _cache_key(url: str, fmt: str) -> str:
+    clean_url = (url or "").strip().split("?", 1)[0].rstrip("/").lower()
+    return f"{clean_url}|{(fmt or '').strip().lower()}"
+
+
+def get_cached_result(url: str, fmt: str) -> dict[str, Any] | None:
+    """Return a fresh cached tmpfiles.org result for (url, fmt), or None if expired."""
+    key = _cache_key(url, fmt)
+    now = time.time()
+    with LINK_CACHE_LOCK:
+        entry = LINK_CACHE.get(key)
+        if not entry:
+            return None
+        if entry.get("expires_at", 0) <= now + 60:
+            LINK_CACHE.pop(key, None)
+            return None
+        return dict(entry)
+
+
+def set_cached_result(
+    url: str,
+    fmt: str,
+    payload: dict[str, Any],
+    ttl_sec: int,
+) -> None:
+    """Cache a completed tmpfiles.org download metadata record until expiry."""
+    if not payload.get("files") or ttl_sec <= 60:
+        return
+    key = _cache_key(url, fmt)
+    now = time.time()
+    record = {
+        **payload,
+        "cached_at": now,
+        "expires_at": now + ttl_sec,
+    }
+    with LINK_CACHE_LOCK:
+        # Prune expired entries first
+        expired = [k for k, v in LINK_CACHE.items() if v.get("expires_at", 0) <= now]
+        for k in expired:
+            LINK_CACHE.pop(k, None)
+        while len(LINK_CACHE) >= MAX_CACHED_LINKS:
+            oldest = next(iter(LINK_CACHE))
+            LINK_CACHE.pop(oldest, None)
+        LINK_CACHE[key] = record
+
 
 def create_job() -> dict[str, Any]:
     """Allocate and register a fresh queued download job."""
@@ -33,11 +84,16 @@ def create_job() -> dict[str, Any]:
         "artist": "",
         "artwork_url": "",
         "quality_label": "",
+        "requested_label": "",
+        "quality_mismatch": False,
+        "quality_note": "",
         "source": "",
         "logs": "",
         "files": [],
         "storage_mode": "",
+        "cache_hit": False,
         "started_at": time.time(),
+        "expires_at": None,
     }
     with JOBS_LOCK:
         JOBS[job_id] = job
@@ -52,11 +108,7 @@ def get_job(job_id: str) -> dict[str, Any] | None:
 
 
 def remove_job_dir(job_id: str, drop_job_record: bool = False) -> None:
-    """Safely remove a job's cache directory (strictly confined inside CACHE_DIR).
-
-    Keeps the in-memory status record by default so late status polls don't
-    falsely return 404 right after a file finishes downloading.
-    """
+    """Safely remove a job's cache directory (strictly confined inside CACHE_DIR)."""
     if not job_id or "/" in job_id or "\\" in job_id or ".." in job_id:
         return
     try:

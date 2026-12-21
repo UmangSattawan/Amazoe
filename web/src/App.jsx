@@ -13,12 +13,20 @@ import {
   isValidHttpUrl,
   QUALITY_OPTIONS,
 } from './lib/utils';
+import {
+  clearHistory,
+  findCachedHistory,
+  loadHistory,
+  removeHistoryItem,
+  upsertHistoryItem,
+} from './lib/history';
 import { StudioHeader } from './components/StudioHeader';
 import { LinkInput } from './components/LinkInput';
 import { TrackPreview } from './components/TrackPreview';
 import { QualitySelect } from './components/QualitySelect';
 import { ProgressPanel } from './components/ProgressPanel';
 import { ReadyFiles } from './components/ReadyFiles';
+import { RecentHistory } from './components/RecentHistory';
 import { ServerPanel } from './components/ServerPanel';
 
 const MAX_POLL_RETRIES = 4;
@@ -63,6 +71,7 @@ export default function App() {
   });
   const [files, setFiles] = useState([]);
   const [qualityLabel, setQualityLabel] = useState('');
+  const [history, setHistory] = useState(() => loadHistory());
 
   const [health, setHealth] = useState(null);
   const [serverStatus, setServerStatus] = useState('online');
@@ -114,8 +123,10 @@ export default function App() {
   useEffect(() => {
     refreshHealth();
     const id = setInterval(refreshHealth, 12000);
+    const pruneId = setInterval(() => setHistory(loadHistory()), 60000);
     return () => {
       clearInterval(id);
+      clearInterval(pruneId);
       stopPolling();
       clearTimeout(previewTimerRef.current);
       clearTimeout(hintTimerRef.current);
@@ -283,12 +294,30 @@ export default function App() {
             setProgressState({
               visible: true,
               progress: 100,
-              label: 'Ready to save',
+              label: s.cache_hit ? 'Ready (instant cache)' : 'Ready to save',
               eta: '',
               done: true,
             });
             setQualityLabel(s.quality_label || '');
-            setFiles(s.files || []);
+            const doneFiles = s.files || [];
+            setFiles(doneFiles);
+            if (doneFiles.length > 0 && doneFiles[0]?.storage === 'tmpfiles') {
+              const expireSec = Number(doneFiles[0].expires_in_sec) || 172800;
+              const expiresAt = s.expires_at
+                ? s.expires_at * 1000
+                : Date.now() + expireSec * 1000;
+              const nextHistory = upsertHistoryItem({
+                url: urlRef.current.trim(),
+                format,
+                title: s.title || '',
+                artist: s.artist || '',
+                artwork_url: s.artwork_url || '',
+                quality_label: s.quality_label || '',
+                files: doneFiles,
+                expiresAt,
+              });
+              setHistory(nextHistory);
+            }
             refreshHealth();
           } else if (s.status === 'error') {
             stopPolling();
@@ -345,6 +374,35 @@ export default function App() {
 
     if (trimmed !== lastPreviewUrlRef.current) {
       runPreview(trimmed);
+    }
+
+    // Instant local 48h cache hit — zero server load!
+    const localCached = findCachedHistory(trimmed, format);
+    if (localCached) {
+      stopPolling();
+      hideHint();
+      setError('');
+      setBusy(false);
+      if (localCached.title || localCached.artwork_url) {
+        setPreviewLoading(false);
+        setTrack({
+          title: localCached.title || 'Amazon Music Track',
+          artist: localCached.artist || '',
+          artwork_url: localCached.artwork_url || '',
+          platform: localCached.quality_label || 'Amazon Music',
+        });
+      }
+      setQualityLabel(localCached.quality_label || '');
+      setFiles(localCached.files || []);
+      setProgressState({
+        visible: true,
+        progress: 100,
+        label: 'Ready (instant local cache)',
+        eta: '',
+        done: true,
+      });
+      setLogs('[Cache] Instant hit from browser 48h history — zero server load.');
+      return;
     }
 
     stopPolling();
@@ -486,6 +544,12 @@ export default function App() {
             )}
           </div>
         </motion.main>
+
+        <RecentHistory
+          items={history}
+          onRemove={(key) => setHistory(removeHistoryItem(key))}
+          onClearAll={() => setHistory(clearHistory())}
+        />
 
         <ServerPanel health={health} logs={logs} onExpand={refreshHealth} />
 

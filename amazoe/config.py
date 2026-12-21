@@ -24,8 +24,9 @@ TMPFILES_ENABLED = os.environ.get("AMAZOE_TMPFILES_ENABLED", "1").lower() not in
     "no",
 )
 TMPFILES_UPLOAD_URL = "https://tmpfiles.org/api/v1/upload"
+# Default to 48 hours (172800s — max supported by tmpfiles.org)
 TMPFILES_EXPIRE_SECONDS = max(
-    60, min(172800, int(os.environ.get("AMAZOE_TMPFILES_EXPIRE", "3600")))
+    60, min(172800, int(os.environ.get("AMAZOE_TMPFILES_EXPIRE", "172800")))
 )
 TMPFILES_MAX_BYTES = 98 * 1024 * 1024  # Safe buffer below tmpfiles.org 100 MiB limit
 
