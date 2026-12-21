@@ -37,7 +37,7 @@ Built to run comfortably on modest **250–512 MB RAM** containers, Amazoe pairs
 1. **Paste Link** — Drop any song, album, or supported music link (`Spotify`, `Apple Music`, `Amazon Music`, `Tidal`, `Deezer`, `Qobuz`, or `YouTube`).
 2. **Instant Preview** — `amazoe/preview.py` fetches album art, title, and artist via oEmbed with an OpenGraph fallback using minimal memory.
 3. **Resolve & Fetch** — Supported streaming links run through the bundled **Antra** lossless resolution engine; other supported web audio URLs fall back cleanly to **`yt-dlp`**.
-4. **Save & Clean** — Download the finished audio directly from `/files/<job>/<track>`. Temporary job folders are deleted immediately after delivery (or automatically after 10 minutes).
+4. **Save & Clean** — Finished audio is stream-uploaded to **tmpfiles.org** (signed direct link, ~60 min expiry) so server disk stays near zero, with automatic direct-server fallback if needed. Temporary local files are purged immediately.
 
 ---
 
@@ -55,8 +55,9 @@ Amazoe/
 │   ├── app.py                   # Flask app factory & CORS middleware
 │   ├── config.py                # Paths, formats, domains, env tuning
 │   ├── cache.py                 # Thread-safe job store, ETA & cache cleanup
-│   ├── health.py                # Lightweight /proc CPU & RAM metrics
+│   ├── health.py                # Container-aware CPU, RAM, storage & GPU telemetry
 │   ├── preview.py               # oEmbed + OpenGraph preview resolver
+│   ├── uploader.py              # tmpfiles.org temp cloud uploader (signed /dl/ links)
 │   ├── worker.py                # Single-job semaphore + engine runners
 │   └── routes.py                # API Blueprint & compiled React SPA server
 ├── web/                         # React + Vite + Tailwind CSS v4 frontend
@@ -77,8 +78,8 @@ Amazoe/
 - **Instant Metadata Preview** — Shows cover art, track title, artist, and platform badge with a structural loading skeleton before you start downloading.
 - **Full Format Control** — Choose between `FLAC 16-bit`, `FLAC 24-bit`, `ALAC 16-bit`, `ALAC 24-bit`, `MP3 320 kbps`, `AAC`, or `Best Source`.
 - **Low-RAM Execution** — Single-job semaphore, bounded 4 KB log buffer, `MALLOC_ARENA_MAX=2`, `OMP_NUM_THREADS=1`, and explicit `gc.collect()` after cleanup.
-- **Live Health & Console** — Collapsible drawer exposing real-time CPU%, RAM usage, and color-coded engine logs.
-- **Zero Permanent Storage** — Audio files are purged immediately after streaming closes or on expiration.
+- **Live Telemetry & Console** — Collapsible 2×2 hardware grid exposing real container CPU%, RAM (`cgroup`), storage quota, and GPU status (when available), plus color-coded copyable logs.
+- **Zero Permanent Storage** — Finished tracks offload to `tmpfiles.org` signed direct links (60 min expiry) and local temp files are wiped immediately. Automatic `/files/...` fallback deletes right after download.
 
 ---
 
@@ -124,6 +125,8 @@ pnpm build     # Rebuild production bundle into web/dist/
 | :--- | :--- | :--- |
 | `PORT` / `SERVER_PORT` | `8080` | HTTP server port |
 | `AMAZOE_CACHE_MAX_AGE` | `600` | Auto-clean threshold for temp files (seconds) |
+| `AMAZOE_TMPFILES_ENABLED` | `1` | Offload finished tracks to `tmpfiles.org` (`0` disables) |
+| `AMAZOE_TMPFILES_EXPIRE` | `3600` | Temporary link expiration in seconds (`60`–`172800`) |
 
 ---
 
