@@ -10,6 +10,8 @@ from amazoe.config import (
     CACHE_DIR,
     DEFAULT_FORMAT,
     FORMATS,
+    TMPFILES_ENABLED,
+    TMPFILES_EXPIRE_SECONDS,
     VALID_FORMAT_IDS,
     WEB_DIST_DIR,
 )
@@ -46,6 +48,11 @@ def api_health():
             "version": __version__,
             "author": __author__,
             "formats": FORMATS,
+            "temp_storage": {
+                "enabled": TMPFILES_ENABLED,
+                "provider": "tmpfiles.org" if TMPFILES_ENABLED else "server",
+                "expire_minutes": TMPFILES_EXPIRE_SECONDS // 60,
+            },
             **health,
         }
     )

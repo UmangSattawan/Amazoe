@@ -36,10 +36,15 @@ export async function startDownloadJob(url, format) {
   return data;
 }
 
-export async function fetchJobStatus(jobId) {
-  const res = await fetch(`/api/status/${encodeURIComponent(jobId)}`);
+export async function fetchJobStatus(jobId, signal) {
+  const res = await fetch(`/api/status/${encodeURIComponent(jobId)}`, {
+    signal,
+    cache: 'no-store',
+  });
   if (!res.ok) {
-    throw new Error('Connection lost or server restarted. Please try again.');
+    const err = new Error('Connection lost or server restarted. Please try again.');
+    err.status = res.status;
+    throw err;
   }
   return res.json();
 }

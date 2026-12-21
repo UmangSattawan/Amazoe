@@ -1,6 +1,7 @@
-"""Background download worker orchestrating the Antra engine and yt-dlp fallback."""
+"""Background download worker orchestrating Antra, yt-dlp, and tmpfiles.org hosting."""
 
 import gc
+import html
 import json
 import shutil
 import subprocess
@@ -13,6 +14,7 @@ from amazoe.cache import (
     JOBS_LOCK,
     append_log,
     cleanup_old_cache,
+    remove_job_dir,
     resolve_job_dir,
     update_eta,
 )
@@ -24,9 +26,16 @@ from amazoe.config import (
     PCT_RE,
     PYTHON_BIN,
     SUPPORTED_DOMAINS,
+    TMPFILES_ENABLED,
+    TMPFILES_EXPIRE_SECONDS,
     low_ram_env,
 )
 from amazoe.health import get_system_health
+from amazoe.uploader import upload_to_tmpfiles
+
+
+def _clean_text(value: Any) -> str:
+    return html.unescape(str(value or "")).strip()
 
 
 def _set_job_fields(job: dict[str, Any], **fields: Any) -> None:
@@ -72,12 +81,12 @@ def _handle_engine_line(job: dict[str, Any], line: str) -> None:
     try:
         event = json.loads(line)
     except json.JSONDecodeError:
-        append_log(job, line)
+        append_log(job, _clean_text(line))
         return
 
     event_type = event.get("type")
     if event_type == "log":
-        msg = event.get("message", "")
+        msg = _clean_text(event.get("message", ""))
         if not msg:
             return
         append_log(job, msg)
@@ -88,9 +97,9 @@ def _handle_engine_line(job: dict[str, Any], line: str) -> None:
             _set_job_fields(job, stage="Downloading audio...")
             update_eta(job, max(job["progress"], 65))
     elif event_type == "playlist_loaded":
-        title = event.get("title", "")
-        artist = event.get("artists_string", "")
-        artwork_url = event.get("artwork_url", "")
+        title = _clean_text(event.get("title", ""))
+        artist = _clean_text(event.get("artists_string", ""))
+        artwork_url = (event.get("artwork_url") or "").strip()
         _set_job_fields(
             job,
             title=title,
@@ -105,26 +114,26 @@ def _handle_engine_line(job: dict[str, Any], line: str) -> None:
         payload = event.get("payload") or {}
         if name == "track_completed":
             updates: dict[str, Any] = {
-                "quality_label": payload.get("quality_label", ""),
-                "source": payload.get("source", ""),
+                "quality_label": _clean_text(payload.get("quality_label", "")),
+                "source": _clean_text(payload.get("source", "")),
                 "stage": "Tagging & finalizing...",
             }
             track_data = payload.get("track_data") or {}
             if track_data.get("artwork_url"):
                 updates["artwork_url"] = track_data["artwork_url"]
             _set_job_fields(job, **updates)
-            update_eta(job, 95)
+            update_eta(job, 90)
             append_log(
                 job,
-                f"[Complete] {payload.get('track', '')} ({updates['quality_label']})",
+                f"[Complete] {_clean_text(payload.get('track', ''))} ({updates['quality_label']})",
             )
         elif name == "track_failed":
             append_log(
                 job,
-                f"[Failed] {payload.get('track', '')}: {payload.get('error', '')}",
+                f"[Failed] {_clean_text(payload.get('track', ''))}: {_clean_text(payload.get('error', ''))}",
             )
     elif event_type == "error":
-        append_log(job, f"[Error] {event.get('message', '')}")
+        append_log(job, f"[Error] {_clean_text(event.get('message', ''))}")
 
 
 def run_ytdlp_fallback(job: dict[str, Any], job_dir: Path, url: str, fmt: str) -> None:
@@ -166,13 +175,13 @@ def run_ytdlp_fallback(job: dict[str, Any], job_dir: Path, url: str, fmt: str) -
     )
     if proc.stdout is not None:
         for line in proc.stdout:
-            clean = line.strip()
+            clean = _clean_text(line)
             if not clean:
                 continue
             pct_match = PCT_RE.search(clean)
             if pct_match and "[download]" in clean:
                 val = float(pct_match.group(1))
-                progress = min(90, max(15, int(15 + val * 0.75)))
+                progress = min(88, max(15, int(15 + val * 0.73)))
                 eta_match = ETA_RE.search(clean)
                 if eta_match:
                     _set_job_fields(job, progress=progress, eta=eta_match.group(1))
@@ -182,8 +191,8 @@ def run_ytdlp_fallback(job: dict[str, Any], job_dir: Path, url: str, fmt: str) -
                 _set_job_fields(
                     job,
                     stage="Converting & embedding art...",
-                    progress=95,
-                    eta="00:03",
+                    progress=90,
+                    eta="00:05",
                 )
             append_log(job, clean)
     proc.wait()
@@ -192,9 +201,74 @@ def run_ytdlp_fallback(job: dict[str, Any], job_dir: Path, url: str, fmt: str) -
 def _collect_audio_files(job_dir: Path) -> list[Path]:
     return [
         path
-        for path in job_dir.rglob("*")
+        for path in sorted(job_dir.rglob("*"))
         if path.is_file() and path.suffix.lower() in AUDIO_EXTENSIONS
     ]
+
+
+def _publish_files(
+    job: dict[str, Any],
+    job_id: str,
+    files: list[Path],
+    base_url: str,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Upload files to tmpfiles.org when enabled, falling back to local server delivery.
+
+    Returns (file_entries, all_offloaded_to_tmpfiles).
+    """
+    entries: list[dict[str, Any]] = []
+    all_offloaded = True
+
+    if TMPFILES_ENABLED:
+        _set_job_fields(job, stage="Uploading to temporary cloud...", progress=95, eta="00:04")
+        append_log(job, "[Upload] Sending audio to tmpfiles.org (saves server disk)...")
+
+    for path in files:
+        size_mb = round(path.stat().st_size / (1024 * 1024), 2)
+        display_name = _clean_text(path.name)
+        rel = path.relative_to(CACHE_DIR).as_posix()
+        local_direct = f"/files/{rel}"
+        local_full = f"{base_url.rstrip('/')}{local_direct}"
+
+        if TMPFILES_ENABLED:
+            try:
+                uploaded = upload_to_tmpfiles(path, expire_sec=TMPFILES_EXPIRE_SECONDS)
+                entries.append(
+                    {
+                        "name": display_name,
+                        "size_mb": size_mb,
+                        "storage": "tmpfiles",
+                        "page_url": uploaded["page_url"],
+                        "direct_url": uploaded["direct_url"],
+                        "full_url": uploaded["full_url"],
+                        "expires_in_sec": uploaded["expires_in_sec"],
+                    }
+                )
+                append_log(
+                    job,
+                    f"[Upload] Ready on tmpfiles.org ({size_mb} MB, expires in {uploaded['expires_in_sec'] // 60} min).",
+                )
+                continue
+            except Exception as exc:
+                append_log(
+                    job,
+                    f"[Upload] tmpfiles.org unavailable ({exc}); using direct server link.",
+                )
+
+        all_offloaded = False
+        entries.append(
+            {
+                "name": display_name,
+                "size_mb": size_mb,
+                "storage": "server",
+                "page_url": local_full,
+                "direct_url": local_direct,
+                "full_url": local_full,
+                "expires_in_sec": 600,
+            }
+        )
+
+    return entries, all_offloaded
 
 
 def run_download_job(job_id: str, url: str, fmt: str, base_url: str) -> None:
@@ -222,18 +296,15 @@ def run_download_job(job_id: str, url: str, fmt: str, base_url: str) -> None:
                 files = _collect_audio_files(job_dir)
 
             if files:
-                file_entries = [
-                    {
-                        "name": path.name,
-                        "size_mb": round(path.stat().st_size / (1024 * 1024), 2),
-                        "direct_url": f"/files/{path.relative_to(CACHE_DIR).as_posix()}",
-                        "full_url": f"{base_url.rstrip('/')}/files/{path.relative_to(CACHE_DIR).as_posix()}",
-                    }
-                    for path in files
-                ]
+                file_entries, all_offloaded = _publish_files(job, job_id, files, base_url)
+                if all_offloaded:
+                    # Free 100% of container disk immediately while keeping job status readable
+                    remove_job_dir(job_id, drop_job_record=False)
+                    append_log(job, "[Cleanup] Local server temp file deleted (0 MB kept on server).")
                 _set_job_fields(
                     job,
                     files=file_entries,
+                    storage_mode="tmpfiles" if all_offloaded else "server",
                     progress=100,
                     eta="00:00",
                     stage="Done",

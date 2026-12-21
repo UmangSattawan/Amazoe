@@ -16,6 +16,18 @@ CACHE_MAX_AGE_SECONDS = int(os.environ.get("AMAZOE_CACHE_MAX_AGE", "600"))
 MAX_TRACKED_JOBS = 12
 MAX_LOG_CHARS = 4000
 
+# External temporary file hosting (keeps container storage usage near zero)
+TMPFILES_ENABLED = os.environ.get("AMAZOE_TMPFILES_ENABLED", "1").lower() not in (
+    "0",
+    "false",
+    "no",
+)
+TMPFILES_UPLOAD_URL = "https://tmpfiles.org/api/v1/upload"
+TMPFILES_EXPIRE_SECONDS = max(
+    60, min(172800, int(os.environ.get("AMAZOE_TMPFILES_EXPIRE", "3600")))
+)
+TMPFILES_MAX_BYTES = 98 * 1024 * 1024  # Safe buffer below tmpfiles.org 100 MiB limit
+
 AUDIO_EXTENSIONS = frozenset({".flac", ".mp3", ".m4a", ".aac", ".opus", ".wav"})
 
 SUPPORTED_DOMAINS = (

@@ -36,6 +36,7 @@ def create_job() -> dict[str, Any]:
         "source": "",
         "logs": "",
         "files": [],
+        "storage_mode": "",
         "started_at": time.time(),
     }
     with JOBS_LOCK:
@@ -50,8 +51,12 @@ def get_job(job_id: str) -> dict[str, Any] | None:
         return dict(job) if job is not None else None
 
 
-def remove_job_dir(job_id: str) -> None:
-    """Safely remove a job's cache directory (strictly confined inside CACHE_DIR)."""
+def remove_job_dir(job_id: str, drop_job_record: bool = False) -> None:
+    """Safely remove a job's cache directory (strictly confined inside CACHE_DIR).
+
+    Keeps the in-memory status record by default so late status polls don't
+    falsely return 404 right after a file finishes downloading.
+    """
     if not job_id or "/" in job_id or "\\" in job_id or ".." in job_id:
         return
     try:
@@ -61,8 +66,9 @@ def remove_job_dir(job_id: str) -> None:
             shutil.rmtree(target, ignore_errors=True)
     except Exception:
         pass
-    with JOBS_LOCK:
-        JOBS.pop(job_id, None)
+    if drop_job_record:
+        with JOBS_LOCK:
+            JOBS.pop(job_id, None)
     gc.collect()
 
 

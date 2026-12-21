@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Download, Loader2 } from 'lucide-react';
+import { AlertCircle, Cloud, Download, Loader2 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   fetchHealth,
@@ -12,6 +12,7 @@ import {
   friendlyStage,
   isValidHttpUrl,
   isValidMusicUrl,
+  SUPPORTED_PLATFORMS,
 } from './lib/utils';
 import { StudioHeader } from './components/StudioHeader';
 import { LinkInput } from './components/LinkInput';
@@ -20,6 +21,8 @@ import { QualitySelect } from './components/QualitySelect';
 import { ProgressPanel } from './components/ProgressPanel';
 import { ReadyFiles } from './components/ReadyFiles';
 import { ServerPanel } from './components/ServerPanel';
+
+const MAX_POLL_RETRIES = 4;
 
 export default function App() {
   const [url, setUrl] = useState('');
@@ -52,11 +55,22 @@ export default function App() {
   const previewTimerRef = useRef(null);
   const previewAbortRef = useRef(null);
   const hintTimerRef = useRef(null);
-  const pollTimerRef = useRef(null);
+
+  // Single active job polling guard (prevents stale poll errors after completion)
+  const activeJobRef = useRef(null);
+  const pollTimeoutRef = useRef(null);
+  const pollAbortRef = useRef(null);
 
   useEffect(() => {
     urlRef.current = url;
   }, [url]);
+
+  const stopPolling = useCallback(() => {
+    activeJobRef.current = null;
+    clearTimeout(pollTimeoutRef.current);
+    pollAbortRef.current?.abort();
+    pollAbortRef.current = null;
+  }, []);
 
   const showHint = useCallback((text, warn = false) => {
     clearTimeout(hintTimerRef.current);
@@ -84,12 +98,12 @@ export default function App() {
     const id = setInterval(refreshHealth, 12000);
     return () => {
       clearInterval(id);
-      clearInterval(pollTimerRef.current);
+      stopPolling();
       clearTimeout(previewTimerRef.current);
       clearTimeout(hintTimerRef.current);
       previewAbortRef.current?.abort();
     };
-  }, [refreshHealth]);
+  }, [refreshHealth, stopPolling]);
 
   const runPreview = useCallback(async (rawUrl) => {
     const trimmed = String(rawUrl || '').trim();
@@ -186,6 +200,7 @@ export default function App() {
 
   const handleClear = () => {
     if (busy) return;
+    stopPolling();
     clearTimeout(previewTimerRef.current);
     previewAbortRef.current?.abort();
     lastPreviewUrlRef.current = '';
@@ -199,6 +214,91 @@ export default function App() {
     setQualityLabel('');
     inputRef.current?.focus();
   };
+
+  const schedulePoll = useCallback(
+    (jobId, attempt = 0) => {
+      if (activeJobRef.current !== jobId) return;
+
+      const delayMs = attempt === 0 ? 1000 : Math.min(2500, 1000 + attempt * 500);
+      pollTimeoutRef.current = setTimeout(async () => {
+        if (activeJobRef.current !== jobId) return;
+
+        const controller = new AbortController();
+        pollAbortRef.current = controller;
+
+        try {
+          const s = await fetchJobStatus(jobId, controller.signal);
+          if (activeJobRef.current !== jobId) return;
+
+          if (s.logs) setLogs(s.logs);
+          if (s.health) setHealth(s.health);
+
+          if (s.title || s.artwork_url) {
+            setPreviewLoading(false);
+            setTrack((prev) => ({
+              title: s.title || prev?.title || 'Ready to download',
+              artist: s.artist || prev?.artist || '',
+              artwork_url: isValidHttpUrl(s.artwork_url)
+                ? s.artwork_url
+                : prev?.artwork_url || '',
+              platform: s.quality_label || s.source || prev?.platform || 'Track',
+            }));
+          }
+
+          if (s.status === 'done') {
+            stopPolling();
+            setError('');
+            setBusy(false);
+            setProgressState({
+              visible: true,
+              progress: 100,
+              label: 'Ready to save',
+              eta: '',
+              done: true,
+            });
+            setQualityLabel(s.quality_label || '');
+            setFiles(s.files || []);
+            refreshHealth();
+          } else if (s.status === 'error') {
+            stopPolling();
+            setBusy(false);
+            setProgressState((p) => ({ ...p, visible: false }));
+            setError(
+              'Could not download this link. Try another link or quality, or check logs below.',
+            );
+            refreshHealth();
+          } else {
+            setError('');
+            setProgressState({
+              visible: true,
+              progress: s.progress,
+              label: friendlyStage(s.stage),
+              eta: s.eta,
+              done: false,
+            });
+            schedulePoll(jobId, 0);
+          }
+        } catch (pollErr) {
+          if (pollErr?.name === 'AbortError' || activeJobRef.current !== jobId) return;
+
+          // Retry transient network blips before showing an error banner
+          if (attempt < MAX_POLL_RETRIES) {
+            schedulePoll(jobId, attempt + 1);
+            return;
+          }
+
+          stopPolling();
+          setBusy(false);
+          setProgressState((p) => ({ ...p, visible: false }));
+          setError(
+            pollErr?.message || 'Connection interrupted while checking progress. Please try again.',
+          );
+          refreshHealth();
+        }
+      }, delayMs);
+    },
+    [refreshHealth, stopPolling],
+  );
 
   const handleDownload = async () => {
     const trimmed = url.trim();
@@ -217,6 +317,7 @@ export default function App() {
       runPreview(trimmed);
     }
 
+    stopPolling();
     hideHint();
     setError('');
     setFiles([]);
@@ -231,66 +332,12 @@ export default function App() {
     });
     setLogs('Starting download request...');
 
-    clearInterval(pollTimerRef.current);
-
     try {
       const { job_id: jobId } = await startDownloadJob(trimmed, format);
-
-      pollTimerRef.current = setInterval(async () => {
-        try {
-          const s = await fetchJobStatus(jobId);
-          if (s.logs) setLogs(s.logs);
-          if (s.health) setHealth(s.health);
-
-          if (s.title || s.artwork_url) {
-            setPreviewLoading(false);
-            setTrack((prev) => ({
-              title: s.title || prev?.title || 'Ready to download',
-              artist: s.artist || prev?.artist || '',
-              artwork_url: isValidHttpUrl(s.artwork_url)
-                ? s.artwork_url
-                : prev?.artwork_url || '',
-              platform: s.quality_label || s.source || prev?.platform || 'Track',
-            }));
-          }
-
-          if (s.status === 'done') {
-            clearInterval(pollTimerRef.current);
-            setBusy(false);
-            setProgressState({
-              visible: true,
-              progress: 100,
-              label: 'Ready to save',
-              eta: '',
-              done: true,
-            });
-            setQualityLabel(s.quality_label || '');
-            setFiles(s.files || []);
-          } else if (s.status === 'error') {
-            clearInterval(pollTimerRef.current);
-            setBusy(false);
-            setProgressState((p) => ({ ...p, visible: false }));
-            setError(
-              'Could not download this link. Try another link or quality, or check logs below.',
-            );
-            refreshHealth();
-          } else {
-            setProgressState({
-              visible: true,
-              progress: s.progress,
-              label: friendlyStage(s.stage),
-              eta: s.eta,
-              done: false,
-            });
-          }
-        } catch (pollErr) {
-          clearInterval(pollTimerRef.current);
-          setBusy(false);
-          setProgressState((p) => ({ ...p, visible: false }));
-          setError(pollErr?.message || 'Network error while checking progress.');
-        }
-      }, 1000);
+      activeJobRef.current = jobId;
+      schedulePoll(jobId, 0);
     } catch (startErr) {
+      stopPolling();
       setBusy(false);
       setProgressState((p) => ({ ...p, visible: false }));
       const msg = startErr?.message || 'Could not reach the server. Check your connection.';
@@ -299,9 +346,11 @@ export default function App() {
     }
   };
 
+  const cloudEnabled = health?.temp_storage?.enabled !== false;
+
   return (
     <div className="studio-grid flex min-h-dvh w-full flex-col items-center justify-center px-4 py-6 pb-[calc(28px+env(safe-area-inset-bottom))] max-sm:justify-start max-sm:px-3">
-      <main className="flex w-full max-w-[460px] flex-col gap-3.5">
+      <main className="flex w-full max-w-[468px] flex-col gap-3.5">
         <motion.section
           initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
@@ -312,6 +361,8 @@ export default function App() {
             status={serverStatus}
             ramPercent={health?.ram_percent ?? 0}
           />
+
+          <div className="h-px w-full bg-white/[0.06]" aria-hidden="true" />
 
           <LinkInput
             inputRef={inputRef}
@@ -358,7 +409,7 @@ export default function App() {
           />
 
           <AnimatePresence initial={false}>
-            {error && (
+            {error && files.length === 0 && (
               <motion.div
                 key="error-banner"
                 role="alert"
@@ -379,9 +430,24 @@ export default function App() {
             fallbackFormat={format}
           />
 
-          <p className="pt-0.5 text-center text-xs leading-relaxed text-zinc-500 text-pretty">
-            Spotify &middot; Apple Music &middot; Amazon &middot; Tidal &middot; Deezer &middot; Qobuz &middot; YouTube
-          </p>
+          <div className="flex flex-col gap-2 pt-0.5">
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              {SUPPORTED_PLATFORMS.map((name) => (
+                <span
+                  key={name}
+                  className="rounded-md border border-white/[0.06] bg-white/[0.02] px-2 py-0.5 text-[10px] font-medium text-zinc-500"
+                >
+                  {name}
+                </span>
+              ))}
+            </div>
+            {cloudEnabled && (
+              <p className="inline-flex items-center justify-center gap-1 text-center text-[10px] text-zinc-600">
+                <Cloud className="size-3 text-emerald-500/80" aria-hidden="true" />
+                <span>Temp links via tmpfiles.org &middot; Zero server storage used</span>
+              </p>
+            )}
+          </div>
         </motion.section>
 
         <ServerPanel health={health} logs={logs} onExpand={refreshHealth} />
