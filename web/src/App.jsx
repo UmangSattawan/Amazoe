@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Cloud, Download, Loader2 } from 'lucide-react';
+import { AlertCircle, Cloud, Download, ShieldCheck, Sparkles } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   fetchHealth,
@@ -8,11 +8,10 @@ import {
   startDownloadJob,
 } from './lib/api';
 import {
-  DEFAULT_QUALITY_OPTIONS,
   friendlyStage,
+  isAmazonMusicUrl,
   isValidHttpUrl,
-  isValidMusicUrl,
-  SUPPORTED_PLATFORMS,
+  QUALITY_OPTIONS,
 } from './lib/utils';
 import { StudioHeader } from './components/StudioHeader';
 import { LinkInput } from './components/LinkInput';
@@ -24,9 +23,29 @@ import { ServerPanel } from './components/ServerPanel';
 
 const MAX_POLL_RETRIES = 4;
 
+function ActiveEqBars() {
+  return (
+    <span className="inline-flex h-3.5 items-center gap-[3px]" aria-hidden="true">
+      {[0, 0.14, 0.28].map((delay, i) => (
+        <motion.span
+          key={i}
+          className="h-3.5 w-[2.5px] origin-center rounded-full bg-zinc-950"
+          animate={{ scaleY: [0.35, 1, 0.45] }}
+          transition={{
+            duration: 0.7,
+            repeat: Infinity,
+            ease: 'easeInOut',
+            delay,
+          }}
+        />
+      ))}
+    </span>
+  );
+}
+
 export default function App() {
   const [url, setUrl] = useState('');
-  const [format, setFormat] = useState('lossless-16');
+  const [format, setFormat] = useState('lossless-24');
   const [busy, setBusy] = useState(false);
 
   const [hint, setHint] = useState(null);
@@ -56,7 +75,6 @@ export default function App() {
   const previewAbortRef = useRef(null);
   const hintTimerRef = useRef(null);
 
-  // Single active job polling guard (prevents stale poll errors after completion)
   const activeJobRef = useRef(null);
   const pollTimeoutRef = useRef(null);
   const pollAbortRef = useRef(null);
@@ -75,7 +93,7 @@ export default function App() {
   const showHint = useCallback((text, warn = false) => {
     clearTimeout(hintTimerRef.current);
     setHint({ text, warn });
-    hintTimerRef.current = setTimeout(() => setHint(null), 4000);
+    hintTimerRef.current = setTimeout(() => setHint(null), 4500);
   }, []);
 
   const hideHint = useCallback(() => {
@@ -107,7 +125,7 @@ export default function App() {
 
   const runPreview = useCallback(async (rawUrl) => {
     const trimmed = String(rawUrl || '').trim();
-    if (!isValidMusicUrl(trimmed)) return;
+    if (!isAmazonMusicUrl(trimmed)) return;
     if (trimmed === lastPreviewUrlRef.current) return;
 
     lastPreviewUrlRef.current = trimmed;
@@ -121,27 +139,27 @@ export default function App() {
       if (trimmed !== urlRef.current.trim()) return;
       if (ok) {
         setTrack({
-          title: data.title || 'Ready to download',
-          artist: data.artist || 'Tap Download Song below',
+          title: data.title || 'Amazon Music Track',
+          artist: data.artist || 'Ready to download',
           artwork_url: data.artwork_url || '',
-          platform: data.platform || 'Track',
+          platform: 'Amazon Music',
         });
       } else {
         setTrack({
-          title: 'Link detected',
-          artist: 'Preview unavailable — tap Download Song',
+          title: 'Amazon Music link ready',
+          artist: 'Tap Download Audio to fetch artwork & lossless file',
           artwork_url: '',
-          platform: data.platform || 'Music Link',
+          platform: 'Amazon Music',
         });
       }
     } catch (err) {
       if (err?.name === 'AbortError') return;
       if (trimmed !== urlRef.current.trim()) return;
       setTrack({
-        title: 'Link detected',
-        artist: 'Tap Download Song to continue',
+        title: 'Amazon Music link ready',
+        artist: 'Tap Download Audio to continue',
         artwork_url: '',
-        platform: 'Music Link',
+        platform: 'Amazon Music',
       });
     } finally {
       if (trimmed === urlRef.current.trim()) {
@@ -165,18 +183,26 @@ export default function App() {
       return;
     }
 
-    if (isValidMusicUrl(trimmed)) {
+    if (isAmazonMusicUrl(trimmed)) {
       setPreviewLoading(true);
       previewTimerRef.current = setTimeout(() => runPreview(trimmed), 400);
+    } else if (/^https?:\/\//i.test(trimmed)) {
+      setPreviewLoading(false);
+      setTrack(null);
+      showHint('Amazon Music links only (e.g. music.amazon.com/...)', true);
     }
   };
 
   const handlePasteEvent = () => {
     setTimeout(() => {
-      const val = inputRef.current?.value || '';
+      const val = (inputRef.current?.value || '').trim();
       hideHint();
       setError('');
-      runPreview(val);
+      if (isAmazonMusicUrl(val)) {
+        runPreview(val);
+      } else if (val) {
+        showHint('Amazon Music links only (e.g. music.amazon.com/...)', true);
+      }
     }, 40);
   };
 
@@ -188,9 +214,14 @@ export default function App() {
       if (txt) {
         setUrl(txt);
         hideHint();
-        runPreview(txt);
+        if (isAmazonMusicUrl(txt)) {
+          runPreview(txt);
+        } else {
+          setTrack(null);
+          showHint('Amazon Music links only (e.g. music.amazon.com/...)', true);
+        }
       } else {
-        showHint('Clipboard is empty. Copy a song link first.');
+        showHint('Clipboard is empty. Copy an Amazon Music link first.');
       }
     } catch {
       inputRef.current?.focus();
@@ -236,12 +267,12 @@ export default function App() {
           if (s.title || s.artwork_url) {
             setPreviewLoading(false);
             setTrack((prev) => ({
-              title: s.title || prev?.title || 'Ready to download',
+              title: s.title || prev?.title || 'Amazon Music Track',
               artist: s.artist || prev?.artist || '',
               artwork_url: isValidHttpUrl(s.artwork_url)
                 ? s.artwork_url
                 : prev?.artwork_url || '',
-              platform: s.quality_label || s.source || prev?.platform || 'Track',
+              platform: s.quality_label || 'Amazon Music',
             }));
           }
 
@@ -264,7 +295,7 @@ export default function App() {
             setBusy(false);
             setProgressState((p) => ({ ...p, visible: false }));
             setError(
-              'Could not download this link. Try another link or quality, or check logs below.',
+              'Could not download this Amazon Music link. Try another link or check logs below.',
             );
             refreshHealth();
           } else {
@@ -281,7 +312,6 @@ export default function App() {
         } catch (pollErr) {
           if (pollErr?.name === 'AbortError' || activeJobRef.current !== jobId) return;
 
-          // Retry transient network blips before showing an error banner
           if (attempt < MAX_POLL_RETRIES) {
             schedulePoll(jobId, attempt + 1);
             return;
@@ -303,12 +333,12 @@ export default function App() {
   const handleDownload = async () => {
     const trimmed = url.trim();
     if (!trimmed) {
-      showHint('Please paste a song or album link first.', true);
+      showHint('Please paste an Amazon Music link first.', true);
       inputRef.current?.focus();
       return;
     }
-    if (!isValidMusicUrl(trimmed)) {
-      showHint('That does not look like a valid music link.', true);
+    if (!isAmazonMusicUrl(trimmed)) {
+      showHint('Amazoe supports Amazon Music links only (music.amazon.*).', true);
       inputRef.current?.focus();
       return;
     }
@@ -330,7 +360,7 @@ export default function App() {
       eta: '',
       done: false,
     });
-    setLogs('Starting download request...');
+    setLogs('Starting Amazon Music download...');
 
     try {
       const { job_id: jobId } = await startDownloadJob(trimmed, format);
@@ -349,21 +379,33 @@ export default function App() {
   const cloudEnabled = health?.temp_storage?.enabled !== false;
 
   return (
-    <div className="studio-grid flex min-h-dvh w-full flex-col items-center justify-center px-4 py-6 pb-[calc(28px+env(safe-area-inset-bottom))] max-sm:justify-start max-sm:px-3">
-      <main className="flex w-full max-w-[468px] flex-col gap-3.5">
-        <motion.section
-          initial={{ opacity: 0, y: 6 }}
+    <div className="paper-canvas flex min-h-dvh w-full flex-col items-center px-4 py-6 pb-[calc(32px+env(safe-area-inset-bottom))] sm:py-10">
+      <div className="flex w-full max-w-[540px] flex-col gap-5">
+        <StudioHeader
+          status={serverStatus}
+          ramPercent={health?.ram_percent ?? 0}
+        />
+
+        <motion.div
+          initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.2, ease: 'easeOut' }}
-          className="flex flex-col gap-4 rounded-3xl border border-white/[0.08] bg-[#13161E] p-6 shadow-2xl max-sm:rounded-2xl max-sm:p-4"
+          transition={{ duration: 0.24, delay: 0.04, ease: 'easeOut' }}
+          className="flex flex-col gap-1.5 pt-1 text-center"
         >
-          <StudioHeader
-            status={serverStatus}
-            ramPercent={health?.ram_percent ?? 0}
-          />
+          <h1 className="text-balance text-2xl font-bold text-zinc-100 sm:text-3xl">
+            Lossless Amazon Music.
+          </h1>
+          <p className="mx-auto max-w-md text-pretty text-sm text-zinc-400">
+            Clean filenames, embedded artwork, automatic quality fallback, and instant temp cloud links.
+          </p>
+        </motion.div>
 
-          <div className="h-px w-full bg-white/[0.06]" aria-hidden="true" />
-
+        <motion.main
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.26, delay: 0.07, ease: 'easeOut' }}
+          className="studio-card flex flex-col gap-5 rounded-3xl p-5 sm:p-6"
+        >
           <LinkInput
             inputRef={inputRef}
             value={url}
@@ -379,7 +421,7 @@ export default function App() {
           <TrackPreview loading={previewLoading} track={track} />
 
           <QualitySelect
-            options={DEFAULT_QUALITY_OPTIONS}
+            options={QUALITY_OPTIONS}
             value={format}
             disabled={busy}
             onChange={setFormat}
@@ -387,17 +429,14 @@ export default function App() {
 
           <motion.button
             type="button"
-            whileTap={busy ? undefined : { scale: 0.98 }}
+            whileHover={busy ? undefined : { y: -1 }}
+            whileTap={busy ? undefined : { scale: 0.985 }}
             disabled={busy}
             onClick={handleDownload}
-            className="inline-flex h-[50px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-zinc-100 text-sm font-semibold text-zinc-950 transition-opacity hover:opacity-90 disabled:cursor-wait disabled:opacity-65"
+            className="inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2.5 rounded-2xl bg-zinc-100 text-sm font-semibold text-zinc-950 transition-colors hover:bg-white disabled:cursor-wait disabled:opacity-75"
           >
-            {busy ? (
-              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <Download className="size-4" aria-hidden="true" />
-            )}
-            <span>{busy ? 'Preparing...' : 'Download Song'}</span>
+            {busy ? <ActiveEqBars /> : <Download className="size-4" aria-hidden="true" />}
+            <span>{busy ? 'Downloading...' : 'Download Audio'}</span>
           </motion.button>
 
           <ProgressPanel
@@ -430,25 +469,23 @@ export default function App() {
             fallbackFormat={format}
           />
 
-          <div className="flex flex-col gap-2 pt-0.5">
-            <div className="flex flex-wrap items-center justify-center gap-1.5">
-              {SUPPORTED_PLATFORMS.map((name) => (
-                <span
-                  key={name}
-                  className="rounded-md border border-white/[0.06] bg-white/[0.02] px-2 py-0.5 text-[10px] font-medium text-zinc-500"
-                >
-                  {name}
-                </span>
-              ))}
-            </div>
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 border-t border-white/[0.06] pt-3.5 text-[11px] text-zinc-500">
+            <span className="inline-flex items-center gap-1">
+              <Sparkles className="size-3 text-sky-400" aria-hidden="true" />
+              Clean filenames
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <ShieldCheck className="size-3 text-sky-400" aria-hidden="true" />
+              Full cover &amp; tags
+            </span>
             {cloudEnabled && (
-              <p className="inline-flex items-center justify-center gap-1 text-center text-[10px] text-zinc-600">
-                <Cloud className="size-3 text-emerald-500/80" aria-hidden="true" />
-                <span>Temp links via tmpfiles.org &middot; Zero server storage used</span>
-              </p>
+              <span className="inline-flex items-center gap-1">
+                <Cloud className="size-3 text-sky-400" aria-hidden="true" />
+                tmpfiles.org links
+              </span>
             )}
           </div>
-        </motion.section>
+        </motion.main>
 
         <ServerPanel health={health} logs={logs} onExpand={refreshHealth} />
 
@@ -458,12 +495,12 @@ export default function App() {
             href="https://github.com/anandprtp/Antra"
             target="_blank"
             rel="noreferrer"
-            className="text-zinc-500 underline-offset-2 transition-colors hover:text-zinc-300 hover:underline"
+            className="text-zinc-400 underline-offset-2 transition-colors hover:text-zinc-100 hover:underline"
           >
             Antra
           </a>
         </footer>
-      </main>
+      </div>
     </div>
   );
 }

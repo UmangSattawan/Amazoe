@@ -1,10 +1,12 @@
-"""Background download worker orchestrating Antra, yt-dlp, and tmpfiles.org hosting."""
+"""Background download worker — fast Amazon Music lossless engine with smart fallback."""
 
 import gc
 import html
 import json
+import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -22,20 +24,59 @@ from amazoe.config import (
     AUDIO_EXTENSIONS,
     BASE_DIR,
     CACHE_DIR,
-    ETA_RE,
-    PCT_RE,
+    ENGINE_TIMEOUT_SECONDS,
     PYTHON_BIN,
-    SUPPORTED_DOMAINS,
     TMPFILES_ENABLED,
     TMPFILES_EXPIRE_SECONDS,
     low_ram_env,
 )
 from amazoe.health import get_system_health
+from amazoe.quality import evaluate_quality_match
 from amazoe.uploader import upload_to_tmpfiles
+
+_TRACK_NUM_PREFIX_RE = re.compile(r"^\s*(?:\d{1,2}\s*[-._)]\s*|\d{1,2}\s+)+")
+_INVALID_FS_CHARS_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
 def _clean_text(value: Any) -> str:
     return html.unescape(str(value or "")).strip()
+
+
+def clean_track_filename(raw_name: str, ext: str, fallback_title: str = "") -> str:
+    """Return a clean track filename with no leading '01 -' / '01-' track numbers."""
+    stem = _clean_text(Path(raw_name).stem)
+    # Strip leading track numbers (e.g. "01 - Song", "01-Song", "1. Song", "01 Song")
+    stem = _TRACK_NUM_PREFIX_RE.sub("", stem).strip()
+    if not stem and fallback_title:
+        stem = _TRACK_NUM_PREFIX_RE.sub("", _clean_text(fallback_title)).strip()
+    if not stem:
+        stem = "Track"
+
+    stem = _INVALID_FS_CHARS_RE.sub(" ", stem)
+    stem = re.sub(r"\s{2,}", " ", stem).strip(" .-")
+    if len(stem) > 120:
+        stem = stem[:120].rstrip(" .-")
+    return f"{stem}{ext.lower()}"
+
+
+def _rename_clean_file(path: Path, fallback_title: str = "") -> Path:
+    """Rename the audio file on disk to drop track-number prefixes without touching tags."""
+    clean_name = clean_track_filename(path.name, path.suffix, fallback_title=fallback_title)
+    target = path.with_name(clean_name)
+    if target == path:
+        return path
+    if target.exists():
+        # Avoid clobbering another track in the same album download
+        idx = 2
+        stem = target.stem
+        while target.exists():
+            target = path.with_name(f"{stem} ({idx}){target.suffix}")
+            idx += 1
+    try:
+        path.rename(target)
+        return target
+    except OSError:
+        return path
 
 
 def _set_job_fields(job: dict[str, Any], **fields: Any) -> None:
@@ -43,14 +84,19 @@ def _set_job_fields(job: dict[str, Any], **fields: Any) -> None:
         job.update(fields)
 
 
-def run_antra_engine(job: dict[str, Any], job_dir: Path, url: str, fmt: str) -> None:
-    """Execute the bundled Antra JSON CLI for supported streaming platforms."""
+def run_amazon_engine(
+    job: dict[str, Any],
+    job_dir: Path,
+    url: str,
+    fmt: str,
+) -> None:
+    """Execute the bundled Antra JSON CLI locked strictly to Amazon Music."""
     cfg_path = job_dir / "_config.json"
     cfg = {
         "download_path": str(job_dir),
         "output_format": fmt,
         "soulseek_enabled": False,
-        "sources_enabled": [],
+        "sources_enabled": ["amazon"],
     }
     cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
 
@@ -65,6 +111,20 @@ def run_antra_engine(job: dict[str, Any], job_dir: Path, url: str, fmt: str) -> 
         text=True,
         bufsize=1,
     )
+    timed_out = threading.Event()
+
+    def _kill_on_timeout() -> None:
+        if proc.poll() is None:
+            timed_out.set()
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    watchdog = threading.Timer(ENGINE_TIMEOUT_SECONDS, _kill_on_timeout)
+    watchdog.daemon = True
+    watchdog.start()
+
     try:
         if proc.stdout is not None:
             for raw_line in proc.stdout:
@@ -73,7 +133,13 @@ def run_antra_engine(job: dict[str, Any], job_dir: Path, url: str, fmt: str) -> 
                     continue
                 _handle_engine_line(job, line)
         proc.wait()
+        if timed_out.is_set():
+            append_log(
+                job,
+                f"[Warning] Amazon Music request timed out after {ENGINE_TIMEOUT_SECONDS}s.",
+            )
     finally:
+        watchdog.cancel()
         cfg_path.unlink(missing_ok=True)
 
 
@@ -91,32 +157,54 @@ def _handle_engine_line(job: dict[str, Any], line: str) -> None:
             return
         append_log(job, msg)
         if "[Resolver]" in msg:
-            _set_job_fields(job, stage="Searching lossless sources...")
+            _set_job_fields(job, stage="Matching track on Amazon Music...")
             update_eta(job, max(job["progress"], 35))
         elif "[Downloading]" in msg:
-            _set_job_fields(job, stage="Downloading audio...")
+            _set_job_fields(job, stage="Downloading from Amazon Music...")
             update_eta(job, max(job["progress"], 65))
     elif event_type == "playlist_loaded":
         title = _clean_text(event.get("title", ""))
         artist = _clean_text(event.get("artists_string", ""))
         artwork_url = (event.get("artwork_url") or "").strip()
-        _set_job_fields(
-            job,
-            title=title,
-            artist=artist,
-            artwork_url=artwork_url,
-            stage=f"Loaded: {title}",
-        )
+        updates: dict[str, Any] = {"stage": f"Loaded: {title or 'Track'}"}
+        if title and title.lower() != "unknown album":
+            updates["title"] = title
+        if artist:
+            updates["artist"] = artist
+        if artwork_url:
+            updates["artwork_url"] = artwork_url
+        _set_job_fields(job, **updates)
         update_eta(job, 22)
         append_log(job, f"[Loaded] {title} — {artist}")
     elif event_type == "event":
         name = event.get("name")
         payload = event.get("payload") or {}
-        if name == "track_completed":
-            updates: dict[str, Any] = {
+        if name == "track_started":
+            t_title = _clean_text(payload.get("track", ""))
+            t_artist = _clean_text(payload.get("artist", ""))
+            updates = {"stage": "Checking Amazon Music quality..."}
+            if t_title:
+                updates["title"] = t_title
+            if t_artist:
+                updates["artist"] = t_artist
+            _set_job_fields(job, **updates)
+            update_eta(job, max(job["progress"], 30))
+        elif name == "track_resolved":
+            _set_job_fields(job, source="Amazon Music", stage="Preparing Amazon stream...")
+            update_eta(job, max(job["progress"], 52))
+            append_log(job, f"[Resolved] {_clean_text(payload.get('message', 'Amazon Music'))}")
+        elif name == "track_download_attempt":
+            _set_job_fields(job, source="Amazon Music", stage="Downloading lossless audio...")
+            update_eta(job, max(job["progress"], 64))
+        elif name == "notice":
+            notice_msg = _clean_text(payload.get("message", ""))
+            if notice_msg:
+                append_log(job, f"[Notice] {notice_msg}")
+        elif name == "track_completed":
+            updates = {
                 "quality_label": _clean_text(payload.get("quality_label", "")),
-                "source": _clean_text(payload.get("source", "")),
-                "stage": "Tagging & finalizing...",
+                "source": "Amazon Music",
+                "stage": "Finalizing metadata & artwork...",
             }
             track_data = payload.get("track_data") or {}
             if track_data.get("artwork_url"):
@@ -136,68 +224,6 @@ def _handle_engine_line(job: dict[str, Any], line: str) -> None:
         append_log(job, f"[Error] {_clean_text(event.get('message', ''))}")
 
 
-def run_ytdlp_fallback(job: dict[str, Any], job_dir: Path, url: str, fmt: str) -> None:
-    """Download audio via yt-dlp when a URL is outside Antra's supported domains."""
-    yt_fmt = (
-        "flac"
-        if fmt in ("lossless-24", "lossless-16", "alac-24", "alac-16", "source")
-        else fmt
-    )
-    _set_job_fields(job, stage=f"Downloading ({yt_fmt.upper()})...")
-    update_eta(job, 15)
-    append_log(job, f"[Fallback] Downloading audio ({yt_fmt})...")
-
-    cmd = [
-        PYTHON_BIN,
-        "-m",
-        "yt_dlp",
-        "--newline",
-        "-x",
-        "--audio-format",
-        yt_fmt,
-        "--audio-quality",
-        "0",
-        "--embed-thumbnail",
-        "--add-metadata",
-        "-o",
-        str(job_dir / "%(title)s.%(ext)s"),
-        url,
-    ]
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(BASE_DIR),
-        env=low_ram_env(),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
-    if proc.stdout is not None:
-        for line in proc.stdout:
-            clean = _clean_text(line)
-            if not clean:
-                continue
-            pct_match = PCT_RE.search(clean)
-            if pct_match and "[download]" in clean:
-                val = float(pct_match.group(1))
-                progress = min(88, max(15, int(15 + val * 0.73)))
-                eta_match = ETA_RE.search(clean)
-                if eta_match:
-                    _set_job_fields(job, progress=progress, eta=eta_match.group(1))
-                else:
-                    update_eta(job, progress)
-            elif "[ExtractAudio]" in clean or "[EmbedThumbnail]" in clean:
-                _set_job_fields(
-                    job,
-                    stage="Converting & embedding art...",
-                    progress=90,
-                    eta="00:05",
-                )
-            append_log(job, clean)
-    proc.wait()
-
-
 def _collect_audio_files(job_dir: Path) -> list[Path]:
     return [
         path
@@ -208,27 +234,44 @@ def _collect_audio_files(job_dir: Path) -> list[Path]:
 
 def _publish_files(
     job: dict[str, Any],
-    job_id: str,
     files: list[Path],
     base_url: str,
-) -> tuple[list[dict[str, Any]], bool]:
-    """Upload files to tmpfiles.org when enabled, falling back to local server delivery.
-
-    Returns (file_entries, all_offloaded_to_tmpfiles).
-    """
+    requested_fmt: str,
+) -> tuple[list[dict[str, Any]], bool, dict[str, Any]]:
+    """Rename tracks cleanly (no '01-' prefix), probe quality, and upload to tmpfiles.org."""
     entries: list[dict[str, Any]] = []
     all_offloaded = True
+    engine_label = str(job.get("quality_label") or "")
+    fallback_title = str(job.get("title") or "") if len(files) == 1 else ""
+
+    cleaned_files = [_rename_clean_file(p, fallback_title=fallback_title) for p in files]
+
+    primary_quality = evaluate_quality_match(
+        requested_fmt=requested_fmt,
+        engine_label=engine_label,
+        file_path=cleaned_files[0] if cleaned_files else None,
+        is_fallback=False,
+    )
+    if primary_quality["quality_mismatch"]:
+        append_log(job, f"[Quality] {primary_quality['quality_note']}")
 
     if TMPFILES_ENABLED:
-        _set_job_fields(job, stage="Uploading to temporary cloud...", progress=95, eta="00:04")
-        append_log(job, "[Upload] Sending audio to tmpfiles.org (saves server disk)...")
+        _set_job_fields(job, stage="Creating temporary download link...", progress=95, eta="00:03")
+        append_log(job, "[Upload] Sending clean audio to tmpfiles.org...")
 
-    for path in files:
+    for path in cleaned_files:
         size_mb = round(path.stat().st_size / (1024 * 1024), 2)
-        display_name = _clean_text(path.name)
+        display_name = path.name
         rel = path.relative_to(CACHE_DIR).as_posix()
         local_direct = f"/files/{rel}"
         local_full = f"{base_url.rstrip('/')}{local_direct}"
+
+        q_info = evaluate_quality_match(
+            requested_fmt=requested_fmt,
+            engine_label=engine_label,
+            file_path=path,
+            is_fallback=False,
+        )
 
         if TMPFILES_ENABLED:
             try:
@@ -242,11 +285,16 @@ def _publish_files(
                         "direct_url": uploaded["direct_url"],
                         "full_url": uploaded["full_url"],
                         "expires_in_sec": uploaded["expires_in_sec"],
+                        "quality_label": q_info["actual_quality"],
+                        "requested_label": q_info["requested_label"],
+                        "quality_mismatch": q_info["quality_mismatch"],
+                        "quality_note": q_info["quality_note"],
+                        "is_fallback": q_info["is_fallback"],
                     }
                 )
                 append_log(
                     job,
-                    f"[Upload] Ready on tmpfiles.org ({size_mb} MB, expires in {uploaded['expires_in_sec'] // 60} min).",
+                    f"[Upload] {display_name} ready on tmpfiles.org ({size_mb} MB, {uploaded['expires_in_sec'] // 60}m link).",
                 )
                 continue
             except Exception as exc:
@@ -265,14 +313,33 @@ def _publish_files(
                 "direct_url": local_direct,
                 "full_url": local_full,
                 "expires_in_sec": 600,
+                "quality_label": q_info["actual_quality"],
+                "requested_label": q_info["requested_label"],
+                "quality_mismatch": q_info["quality_mismatch"],
+                "quality_note": q_info["quality_note"],
+                "is_fallback": q_info["is_fallback"],
             }
         )
 
-    return entries, all_offloaded
+    return entries, all_offloaded, primary_quality
+
+
+def _quality_fallback_chain(requested_fmt: str) -> list[str]:
+    """Step down gracefully from highest requested quality to lowest available on Amazon."""
+    fmt = (requested_fmt or "lossless-16").lower()
+    if fmt == "lossless-24":
+        return ["lossless-24", "lossless-16", "source"]
+    if fmt == "alac-24":
+        return ["alac-24", "alac-16", "lossless-16", "source"]
+    if fmt in ("lossless-16", "alac-16"):
+        return [fmt, "source"]
+    if fmt in ("mp3", "aac"):
+        return [fmt, "source"]
+    return ["source"]
 
 
 def run_download_job(job_id: str, url: str, fmt: str, base_url: str) -> None:
-    """Serialized worker executing a single download job end-to-end."""
+    """Serialized worker executing a single Amazon Music download with quality fallback."""
     with JOBS_LOCK:
         job = JOBS.get(job_id)
     if job is None:
@@ -283,28 +350,50 @@ def run_download_job(job_id: str, url: str, fmt: str, base_url: str) -> None:
         cleanup_old_cache()
         job_dir.mkdir(parents=True, exist_ok=True)
         try:
-            use_engine = any(domain in url.lower() for domain in SUPPORTED_DOMAINS)
-            if use_engine:
-                _set_job_fields(job, stage="Resolving link...")
-                update_eta(job, 10)
-                append_log(job, f"Fetching ({fmt})...")
-                run_antra_engine(job, job_dir, url, fmt)
+            files: list[Path] = []
+            fmt_chain = _quality_fallback_chain(fmt)
 
-            files = _collect_audio_files(job_dir)
-            if not files and not use_engine:
-                run_ytdlp_fallback(job, job_dir, url, fmt)
+            for idx, attempt_fmt in enumerate(fmt_chain):
+                if idx == 0:
+                    _set_job_fields(job, stage="Fetching from Amazon Music...")
+                    update_eta(job, 12)
+                    append_log(job, f"Fetching Amazon Music ({attempt_fmt})...")
+                else:
+                    _set_job_fields(
+                        job,
+                        stage=f"Trying next available quality ({attempt_fmt})...",
+                    )
+                    update_eta(job, max(job["progress"], 38))
+                    append_log(
+                        job,
+                        f"[Quality] {fmt_chain[idx - 1]} not available — trying {attempt_fmt}...",
+                    )
+                run_amazon_engine(job, job_dir, url, attempt_fmt)
                 files = _collect_audio_files(job_dir)
+                if files:
+                    break
 
             if files:
-                file_entries, all_offloaded = _publish_files(job, job_id, files, base_url)
+                file_entries, all_offloaded, q_summary = _publish_files(
+                    job,
+                    files,
+                    base_url,
+                    requested_fmt=fmt,
+                )
                 if all_offloaded:
-                    # Free 100% of container disk immediately while keeping job status readable
                     remove_job_dir(job_id, drop_job_record=False)
-                    append_log(job, "[Cleanup] Local server temp file deleted (0 MB kept on server).")
+                    append_log(
+                        job,
+                        "[Cleanup] Local server temp file deleted (0 MB kept on server).",
+                    )
                 _set_job_fields(
                     job,
                     files=file_entries,
                     storage_mode="tmpfiles" if all_offloaded else "server",
+                    quality_label=q_summary["actual_quality"],
+                    requested_label=q_summary["requested_label"],
+                    quality_mismatch=q_summary["quality_mismatch"],
+                    quality_note=q_summary["quality_note"],
                     progress=100,
                     eta="00:00",
                     stage="Done",
@@ -316,7 +405,7 @@ def run_download_job(job_id: str, url: str, fmt: str, base_url: str) -> None:
                 _set_job_fields(job, status="error", stage="Failed", eta="--")
                 append_log(
                     job,
-                    f"Failed: No audio produced. "
+                    f"Failed: Track unavailable on Amazon Music. "
                     f"(RAM: {health['ram_used_mb']}/{health['ram_total_mb']} MB, "
                     f"CPU: {health['cpu_percent']}%)",
                 )

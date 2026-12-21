@@ -9,10 +9,10 @@ export function ProgressPanel({ visible, progress, label, eta, done }) {
       {visible && (
         <motion.div
           key="progress-panel"
-          initial={{ opacity: 0, y: 4 }}
+          initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0, transition: { duration: 0.18, ease: 'easeOut' } }}
-          exit={{ opacity: 0, y: -2, transition: { duration: 0.12, ease: 'easeOut' } }}
-          className="flex flex-col gap-2.5 rounded-xl border border-white/[0.08] bg-[#181C26] p-3.5"
+          exit={{ opacity: 0, y: -4, transition: { duration: 0.12, ease: 'easeOut' } }}
+          className="flex flex-col gap-2 rounded-2xl border border-white/[0.08] bg-[#181B23] p-3.5"
         >
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="truncate font-medium text-zinc-200">
@@ -22,7 +22,7 @@ export function ProgressPanel({ visible, progress, label, eta, done }) {
               {eta && eta !== '--' && !done && (
                 <span className="text-zinc-500">{eta} left</span>
               )}
-              <span className={cn('font-semibold', done ? 'text-emerald-400' : 'text-zinc-100')}>
+              <span className={cn('font-semibold', done ? 'text-emerald-400' : 'text-sky-400')}>
                 {pct}%
               </span>
             </div>
@@ -32,7 +32,7 @@ export function ProgressPanel({ visible, progress, label, eta, done }) {
             <motion.div
               className={cn(
                 'h-full origin-left rounded-full transition-colors duration-200',
-                done ? 'bg-emerald-500' : 'bg-zinc-100',
+                done ? 'bg-emerald-500' : 'bg-sky-500',
               )}
               initial={false}
               animate={{ scaleX: pct / 100 }}

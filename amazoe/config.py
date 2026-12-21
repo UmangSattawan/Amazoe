@@ -13,6 +13,7 @@ CACHE_DIR.mkdir(parents=True, exist_ok=True)
 PYTHON_BIN = sys.executable
 
 CACHE_MAX_AGE_SECONDS = int(os.environ.get("AMAZOE_CACHE_MAX_AGE", "600"))
+ENGINE_TIMEOUT_SECONDS = int(os.environ.get("AMAZOE_ENGINE_TIMEOUT", "110"))
 MAX_TRACKED_JOBS = 12
 MAX_LOG_CHARS = 4000
 
@@ -30,27 +31,20 @@ TMPFILES_MAX_BYTES = 98 * 1024 * 1024  # Safe buffer below tmpfiles.org 100 MiB 
 
 AUDIO_EXTENSIONS = frozenset({".flac", ".mp3", ".m4a", ".aac", ".opus", ".wav"})
 
+# Amazon Music only
 SUPPORTED_DOMAINS = (
-    "spotify.com",
-    "spotify:",
     "music.amazon.",
     "amazon.",
-    "music.apple.com",
-    "tidal.com",
-    "qobuz.com",
-    "deezer.com",
-    "deezer.page.link",
-    "music.youtube.com",
 )
 
 FORMATS = [
-    {"id": "lossless-16", "label": "FLAC 16-bit (CD)", "hint": "CD Quality"},
-    {"id": "lossless-24", "label": "FLAC 24-bit (Hi-Res)", "hint": "Studio Hi-Res"},
-    {"id": "alac-16", "label": "ALAC 16-bit", "hint": "Apple Lossless"},
+    {"id": "lossless-24", "label": "FLAC 24-bit", "hint": "Hi-Res Studio"},
+    {"id": "lossless-16", "label": "FLAC 16-bit", "hint": "CD Quality"},
     {"id": "alac-24", "label": "ALAC 24-bit", "hint": "Apple Hi-Res"},
-    {"id": "mp3", "label": "MP3 320k", "hint": "Standard"},
-    {"id": "aac", "label": "AAC", "hint": "Small File"},
-    {"id": "source", "label": "Best Source", "hint": "Best Original"},
+    {"id": "alac-16", "label": "ALAC 16-bit", "hint": "Apple Lossless"},
+    {"id": "mp3", "label": "MP3 320k", "hint": "Universal"},
+    {"id": "aac", "label": "AAC", "hint": "Compact"},
+    {"id": "source", "label": "Best Source", "hint": "Original"},
 ]
 
 VALID_FORMAT_IDS = frozenset(item["id"] for item in FORMATS)
@@ -60,10 +54,19 @@ PCT_RE = re.compile(r"(\d{1,3}(?:\.\d+)?)%")
 ETA_RE = re.compile(r"ETA\s+([0-9:]+)")
 
 
+def is_amazon_music_url(url: str) -> bool:
+    """Return True only for Amazon Music HTTP(S) links."""
+    low = (url or "").strip().lower()
+    if not (low.startswith("http://") or low.startswith("https://")):
+        return False
+    return any(domain in low for domain in SUPPORTED_DOMAINS)
+
+
 def low_ram_env() -> dict[str, str]:
     """Build subprocess environment tuned for 250-512 MB RAM containers."""
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
     env["MALLOC_ARENA_MAX"] = "2"
     env["OMP_NUM_THREADS"] = "1"
+    env.setdefault("ANTRA_RESOLVE_GRACE_S", "4")
     return env

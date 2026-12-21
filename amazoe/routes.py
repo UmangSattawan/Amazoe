@@ -1,8 +1,11 @@
-"""Flask HTTP routes for Amazoe API, file delivery, and compiled React UI."""
+"""Flask HTTP routes for Amazoe (Amazon Music Lossless Studio)."""
 
+import re
 import threading
+import urllib.parse
 
-from flask import Blueprint, jsonify, request, send_from_directory
+import requests
+from flask import Blueprint, Response, jsonify, request, send_from_directory, stream_with_context
 
 from amazoe import __app_name__, __author__, __version__
 from amazoe.cache import create_job, get_job, remove_job_dir
@@ -14,17 +17,13 @@ from amazoe.config import (
     TMPFILES_EXPIRE_SECONDS,
     VALID_FORMAT_IDS,
     WEB_DIST_DIR,
+    is_amazon_music_url,
 )
 from amazoe.health import get_system_health
 from amazoe.preview import fetch_url_preview
 from amazoe.worker import run_download_job
 
 bp = Blueprint("amazoe", __name__)
-
-
-def _is_supported_input_url(url: str) -> bool:
-    low = url.lower()
-    return low.startswith("http://") or low.startswith("https://") or low.startswith("spotify:")
 
 
 @bp.route("/api/preview", methods=["POST", "OPTIONS"])
@@ -35,6 +34,17 @@ def api_preview():
     url = (data.get("url") or "").strip()
     if not url:
         return jsonify({"ok": False, "error": "Missing url"}), 400
+    if not is_amazon_music_url(url):
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "platform": "Amazon Music",
+                    "error": "Amazoe supports Amazon Music links only.",
+                }
+            ),
+            400,
+        )
     return jsonify(fetch_url_preview(url))
 
 
@@ -45,6 +55,7 @@ def api_health():
         {
             "status": "ok",
             "app": __app_name__,
+            "platform": "Amazon Music",
             "version": __version__,
             "author": __author__,
             "formats": FORMATS,
@@ -67,9 +78,16 @@ def api_download():
     fmt = (data.get("format") or DEFAULT_FORMAT).strip()
 
     if not url:
-        return jsonify({"error": "Missing url"}), 400
-    if not _is_supported_input_url(url):
-        return jsonify({"error": "Unsupported URL scheme"}), 400
+        return jsonify({"error": "Please paste an Amazon Music link."}), 400
+    if not is_amazon_music_url(url):
+        return (
+            jsonify(
+                {
+                    "error": "Amazoe supports Amazon Music links only (music.amazon.*)."
+                }
+            ),
+            400,
+        )
     if fmt not in VALID_FORMAT_IDS:
         fmt = DEFAULT_FORMAT
 
@@ -92,6 +110,59 @@ def api_status(job_id: str):
     if not job:
         return jsonify({"error": "Job not found"}), 404
     return jsonify({**job, "health": get_system_health()})
+
+
+@bp.route("/api/save", methods=["GET"])
+def api_save():
+    """Zero-disk streaming proxy that preserves the exact clean filename in Content-Disposition."""
+    src_url = (request.args.get("url") or "").strip()
+    raw_name = (request.args.get("name") or "track.flac").strip()
+
+    parsed = urllib.parse.urlparse(src_url)
+    if (
+        parsed.scheme != "https"
+        or parsed.netloc.lower() != "tmpfiles.org"
+        or not parsed.path.startswith("/dl/")
+    ):
+        return jsonify({"error": "Invalid download source"}), 400
+
+    # Sanitize header filename while preserving spaces, case, and parentheses
+    safe_name = re.sub(r'[\\/:*?"<>|\r\n\x00-\x1f]', " ", raw_name)
+    safe_name = re.sub(r"\s{2,}", " ", safe_name).strip(" .") or "track.flac"
+    ascii_name = safe_name.encode("ascii", "ignore").decode("ascii").strip() or "track.flac"
+    utf8_name = urllib.parse.quote(safe_name, safe="")
+
+    try:
+        upstream = requests.get(
+            src_url,
+            stream=True,
+            timeout=(15, 180),
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        upstream.raise_for_status()
+    except Exception:
+        return jsonify({"error": "Could not fetch temporary file"}), 502
+
+    headers = {
+        "Content-Disposition": f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{utf8_name}',
+        "Cache-Control": "no-store",
+    }
+    content_type = upstream.headers.get("Content-Type")
+    if content_type:
+        headers["Content-Type"] = content_type
+    content_len = upstream.headers.get("Content-Length")
+    if content_len:
+        headers["Content-Length"] = content_len
+
+    def _generate():
+        try:
+            for chunk in upstream.iter_content(chunk_size=65536):
+                if chunk:
+                    yield chunk
+        finally:
+            upstream.close()
+
+    return Response(stream_with_context(_generate()), headers=headers)
 
 
 @bp.route("/files/<path:filename>")
