@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: amazoe
+    runtime: docker
+    plan: free
+    autoDeploy: true
+    healthCheckPath: /api/health
+    envVars:
+      - key: AMAZOE_TMPFILES_ENABLED
+        value: "1"
+      - key: AMAZOE_TMPFILES_EXPIRE
+        value: "172800"
+      - key: AMAZOE_CACHE_MAX_AGE
+        value: "600"
