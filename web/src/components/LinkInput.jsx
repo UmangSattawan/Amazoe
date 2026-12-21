@@ -1,6 +1,6 @@
-import { ClipboardPaste, Link2, X } from 'lucide-react';
+import { ClipboardPaste, Link2, Search, X } from 'lucide-react';
 import { motion } from 'motion/react';
-import { cn } from '../lib/utils';
+import { cn, isAmazonMusicUrl } from '../lib/utils';
 
 export function LinkInput({
   inputRef,
@@ -14,6 +14,7 @@ export function LinkInput({
   onEnter,
 }) {
   const hasValue = value.trim().length > 0;
+  const isUrl = isAmazonMusicUrl(value);
 
   return (
     <div className="flex flex-col gap-2">
@@ -22,10 +23,10 @@ export function LinkInput({
           htmlFor="amazoe-url"
           className="text-xs font-semibold text-zinc-300"
         >
-          Amazon Music Link
+          Search Song or Paste Link
         </label>
         <span className="text-[11px] text-zinc-500">
-          Track or Album URL
+          {isUrl ? 'Amazon link detected' : 'Direct tap-to-download'}
         </span>
       </div>
 
@@ -34,14 +35,14 @@ export function LinkInput({
           aria-hidden="true"
           className="pointer-events-none absolute left-3.5 flex text-zinc-500"
         >
-          <Link2 className="size-4" />
+          {isUrl ? <Link2 className="size-4 text-sky-400" /> : <Search className="size-4" />}
         </span>
 
         <input
           ref={inputRef}
           id="amazoe-url"
-          type="url"
-          inputMode="url"
+          type="text"
+          inputMode="search"
           autoComplete="off"
           spellCheck={false}
           disabled={disabled}
@@ -54,7 +55,7 @@ export function LinkInput({
               onEnter();
             }
           }}
-          placeholder="https://music.amazon.com/..."
+          placeholder="Search song name or paste Amazon link..."
           className={cn(
             'h-13 w-full rounded-2xl border border-white/[0.08] bg-[#181B23] pr-24 pl-10 text-base text-zinc-100 placeholder:text-zinc-500 outline-none transition-colors duration-150',
             'focus:border-sky-400/60 focus:bg-[#1B1F29]',
@@ -68,7 +69,7 @@ export function LinkInput({
             whileTap={{ scale: 0.94 }}
             disabled={disabled}
             onClick={onClear}
-            aria-label="Clear link"
+            aria-label="Clear search"
             className="absolute right-2 inline-flex size-9 cursor-pointer items-center justify-center rounded-xl border border-white/10 bg-[#222631] text-zinc-300 transition-colors hover:bg-[#2A2F3D] hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <X className="size-4" />

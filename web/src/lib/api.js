@@ -6,6 +6,24 @@ async function parseJsonSafe(res) {
   }
 }
 
+export async function fetchAvailableFormats(url, signal) {
+  const res = await fetch(`/api/formats?url=${encodeURIComponent(url)}`, { signal });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not inspect available formats.');
+  }
+  return data;
+}
+
+export async function searchAmazonSongs(query, signal) {
+  const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`, { signal });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not search Amazon Music right now.');
+  }
+  return data.results || [];
+}
+
 export async function fetchPreview(url, signal) {
   const res = await fetch('/api/preview', {
     method: 'POST',

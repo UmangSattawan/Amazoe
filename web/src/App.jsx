@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Cloud, Download, ShieldCheck, Sparkles } from 'lucide-react';
+import { AlertCircle, Cloud, Search, ShieldCheck, Sparkles } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  fetchAvailableFormats,
   fetchHealth,
   fetchJobStatus,
   fetchPreview,
+  searchAmazonSongs,
   startDownloadJob,
 } from './lib/api';
 import {
   friendlyStage,
   isAmazonMusicUrl,
   isValidHttpUrl,
-  QUALITY_OPTIONS,
 } from './lib/utils';
 import {
   clearHistory,
@@ -22,6 +23,7 @@ import {
 } from './lib/history';
 import { StudioHeader } from './components/StudioHeader';
 import { LinkInput } from './components/LinkInput';
+import { SearchResults } from './components/SearchResults';
 import { TrackPreview } from './components/TrackPreview';
 import { QualitySelect } from './components/QualitySelect';
 import { ProgressPanel } from './components/ProgressPanel';
@@ -31,36 +33,27 @@ import { ServerPanel } from './components/ServerPanel';
 
 const MAX_POLL_RETRIES = 4;
 
-function ActiveEqBars() {
-  return (
-    <span className="inline-flex h-3.5 items-center gap-[3px]" aria-hidden="true">
-      {[0, 0.14, 0.28].map((delay, i) => (
-        <motion.span
-          key={i}
-          className="h-3.5 w-[2.5px] origin-center rounded-full bg-zinc-950"
-          animate={{ scaleY: [0.35, 1, 0.45] }}
-          transition={{
-            duration: 0.7,
-            repeat: Infinity,
-            ease: 'easeInOut',
-            delay,
-          }}
-        />
-      ))}
-    </span>
-  );
-}
-
 export default function App() {
   const [url, setUrl] = useState('');
-  const [format, setFormat] = useState('lossless-24');
+  const [selectedUrl, setSelectedUrl] = useState('');
+  const [lastFormat, setLastFormat] = useState('lossless-16');
   const [busy, setBusy] = useState(false);
 
   const [hint, setHint] = useState(null);
   const [error, setError] = useState('');
 
+  // Search state
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchDone, setSearchDone] = useState(false);
+  const [searchResults, setSearchResults] = useState([]);
+
+  // Track preview & real probed available formats
   const [previewLoading, setPreviewLoading] = useState(false);
   const [track, setTrack] = useState(null);
+  const [formatsLoading, setFormatsLoading] = useState(false);
+  const [availableFormats, setAvailableFormats] = useState([]);
+  const [formatsProbed, setFormatsProbed] = useState(false);
+  const [hasAtmos, setHasAtmos] = useState(false);
 
   const [progressState, setProgressState] = useState({
     visible: false,
@@ -83,6 +76,9 @@ export default function App() {
   const lastPreviewUrlRef = useRef('');
   const previewTimerRef = useRef(null);
   const previewAbortRef = useRef(null);
+  const formatsAbortRef = useRef(null);
+  const searchTimerRef = useRef(null);
+  const searchAbortRef = useRef(null);
   const hintTimerRef = useRef(null);
 
   const activeJobRef = useRef(null);
@@ -124,29 +120,98 @@ export default function App() {
 
   useEffect(() => {
     refreshHealth();
-    const id = setInterval(refreshHealth, 12000);
+    const id = setInterval(refreshHealth, 10000);
     const pruneId = setInterval(() => setHistory(loadHistory()), 60000);
     return () => {
       clearInterval(id);
       clearInterval(pruneId);
       stopPolling();
       clearTimeout(previewTimerRef.current);
+      clearTimeout(searchTimerRef.current);
       clearTimeout(hintTimerRef.current);
       previewAbortRef.current?.abort();
+      formatsAbortRef.current?.abort();
+      searchAbortRef.current?.abort();
     };
   }, [refreshHealth, stopPolling]);
 
-  const runPreview = useCallback(async (rawUrl) => {
+  const loadFormatsForUrl = useCallback(async (targetUrl) => {
+    const cleanUrl = String(targetUrl || '').trim();
+    if (!isAmazonMusicUrl(cleanUrl)) return;
+
+    formatsAbortRef.current?.abort();
+    const controller = new AbortController();
+    formatsAbortRef.current = controller;
+
+    setFormatsLoading(true);
+    setAvailableFormats([]);
+    setFormatsProbed(false);
+    setHasAtmos(false);
+
+    try {
+      const data = await fetchAvailableFormats(cleanUrl, controller.signal);
+      if (cleanUrl !== urlRef.current.trim()) return;
+      setAvailableFormats(data.formats || []);
+      setFormatsProbed(Boolean(data.probed));
+      setHasAtmos(Boolean(data.has_atmos));
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      if (cleanUrl !== urlRef.current.trim()) return;
+      setAvailableFormats([
+        { id: 'lossless-16', title: 'FLAC 16-bit', detail: 'CD Lossless · Phone-safe', tag: 'CD', phone_locked: false },
+        { id: 'mp3', title: 'MP3 320k', detail: 'Universal compact', tag: '320k', phone_locked: false },
+      ]);
+      setFormatsProbed(false);
+    } finally {
+      if (cleanUrl === urlRef.current.trim()) {
+        setFormatsLoading(false);
+      }
+    }
+  }, []);
+
+  const runSearch = useCallback(async (rawQuery) => {
+    const q = String(rawQuery || '').trim();
+    if (q.length < 2 || isAmazonMusicUrl(q)) return;
+
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+
+    setSearchLoading(true);
+    setSearchDone(false);
+    setError('');
+
+    try {
+      const hits = await searchAmazonSongs(q, controller.signal);
+      if (q !== urlRef.current.trim()) return;
+      setSearchResults(hits);
+      setSearchDone(true);
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      if (q !== urlRef.current.trim()) return;
+      setSearchResults([]);
+      setSearchDone(true);
+    } finally {
+      if (q === urlRef.current.trim()) {
+        setSearchLoading(false);
+      }
+    }
+  }, []);
+
+  const runPreviewAndProbe = useCallback(async (rawUrl) => {
     const trimmed = String(rawUrl || '').trim();
     if (!isAmazonMusicUrl(trimmed)) return;
     if (trimmed === lastPreviewUrlRef.current) return;
 
     lastPreviewUrlRef.current = trimmed;
+    setSelectedUrl(trimmed);
     previewAbortRef.current?.abort();
     const controller = new AbortController();
     previewAbortRef.current = controller;
 
     setPreviewLoading(true);
+    loadFormatsForUrl(trimmed);
+
     try {
       const { ok, data } = await fetchPreview(trimmed, controller.signal);
       if (trimmed !== urlRef.current.trim()) return;
@@ -160,7 +225,7 @@ export default function App() {
       } else {
         setTrack({
           title: 'Amazon Music link ready',
-          artist: 'Tap Download Audio to fetch artwork & lossless file',
+          artist: 'Choose an available format below',
           artwork_url: '',
           platform: 'Amazon Music',
         });
@@ -170,7 +235,7 @@ export default function App() {
       if (trimmed !== urlRef.current.trim()) return;
       setTrack({
         title: 'Amazon Music link ready',
-        artist: 'Tap Download Audio to continue',
+        artist: 'Choose an available format below',
         artwork_url: '',
         platform: 'Amazon Music',
       });
@@ -179,30 +244,88 @@ export default function App() {
         setPreviewLoading(false);
       }
     }
-  }, []);
+  }, [loadFormatsForUrl]);
+
+  const handleSelectSearchResult = useCallback((item) => {
+    const targetUrl = String(item.url || '').trim();
+    if (!isAmazonMusicUrl(targetUrl)) return;
+
+    clearTimeout(searchTimerRef.current);
+    searchAbortRef.current?.abort();
+    setSearchResults([]);
+    setSearchDone(false);
+    setSearchLoading(false);
+    setError('');
+    setFiles([]);
+    setProgressState({ visible: false, progress: 0, label: '', eta: '', done: false });
+
+    urlRef.current = targetUrl;
+    lastPreviewUrlRef.current = targetUrl;
+    setUrl(targetUrl);
+    setSelectedUrl(targetUrl);
+    setPreviewLoading(false);
+    setTrack({
+      title: item.title,
+      artist: item.artist,
+      artwork_url: item.artwork_url || '',
+      platform: 'Amazon Music',
+    });
+
+    // Immediately probe exact available formats from Amazon mirror!
+    loadFormatsForUrl(targetUrl);
+  }, [loadFormatsForUrl]);
 
   const handleUrlChange = (nextVal) => {
     setUrl(nextVal);
     hideHint();
     setError('');
     clearTimeout(previewTimerRef.current);
+    clearTimeout(searchTimerRef.current);
 
     const trimmed = nextVal.trim();
     if (!trimmed) {
       lastPreviewUrlRef.current = '';
+      setSelectedUrl('');
       previewAbortRef.current?.abort();
+      formatsAbortRef.current?.abort();
+      searchAbortRef.current?.abort();
       setPreviewLoading(false);
+      setFormatsLoading(false);
+      setAvailableFormats([]);
+      setSearchLoading(false);
+      setSearchDone(false);
+      setSearchResults([]);
       setTrack(null);
       return;
     }
 
     if (isAmazonMusicUrl(trimmed)) {
+      searchAbortRef.current?.abort();
+      setSearchLoading(false);
+      setSearchDone(false);
+      setSearchResults([]);
       setPreviewLoading(true);
-      previewTimerRef.current = setTimeout(() => runPreview(trimmed), 400);
+      previewTimerRef.current = setTimeout(() => runPreviewAndProbe(trimmed), 350);
     } else if (/^https?:\/\//i.test(trimmed)) {
       setPreviewLoading(false);
+      setFormatsLoading(false);
+      setAvailableFormats([]);
+      setSearchLoading(false);
+      setSearchDone(false);
+      setSearchResults([]);
       setTrack(null);
-      showHint('Amazon Music links only (e.g. music.amazon.com/...)', true);
+      showHint('Amazon Music links only — or type a song name to search!', true);
+    } else if (trimmed.length >= 2) {
+      setTrack(null);
+      setPreviewLoading(false);
+      setFormatsLoading(false);
+      setAvailableFormats([]);
+      setSelectedUrl('');
+      searchTimerRef.current = setTimeout(() => runSearch(trimmed), 550);
+    } else {
+      setSearchResults([]);
+      setSearchDone(false);
+      setSearchLoading(false);
     }
   };
 
@@ -212,9 +335,13 @@ export default function App() {
       hideHint();
       setError('');
       if (isAmazonMusicUrl(val)) {
-        runPreview(val);
-      } else if (val) {
-        showHint('Amazon Music links only (e.g. music.amazon.com/...)', true);
+        setSearchResults([]);
+        setSearchDone(false);
+        runPreviewAndProbe(val);
+      } else if (/^https?:\/\//i.test(val)) {
+        showHint('Amazon Music links only — or type a song name to search!', true);
+      } else if (val.length >= 2) {
+        runSearch(val);
       }
     }, 40);
   };
@@ -228,13 +355,17 @@ export default function App() {
         setUrl(txt);
         hideHint();
         if (isAmazonMusicUrl(txt)) {
-          runPreview(txt);
-        } else {
+          setSearchResults([]);
+          setSearchDone(false);
+          runPreviewAndProbe(txt);
+        } else if (/^https?:\/\//i.test(txt)) {
           setTrack(null);
-          showHint('Amazon Music links only (e.g. music.amazon.com/...)', true);
+          showHint('Amazon Music links only — or type a song name to search!', true);
+        } else {
+          runSearch(txt);
         }
       } else {
-        showHint('Clipboard is empty. Copy an Amazon Music link first.');
+        showHint('Clipboard is empty. Type a song name or copy an Amazon Music link.');
       }
     } catch {
       inputRef.current?.focus();
@@ -246,10 +377,21 @@ export default function App() {
     if (busy) return;
     stopPolling();
     clearTimeout(previewTimerRef.current);
+    clearTimeout(searchTimerRef.current);
     previewAbortRef.current?.abort();
+    formatsAbortRef.current?.abort();
+    searchAbortRef.current?.abort();
     lastPreviewUrlRef.current = '';
     setUrl('');
+    setSelectedUrl('');
     setPreviewLoading(false);
+    setFormatsLoading(false);
+    setAvailableFormats([]);
+    setFormatsProbed(false);
+    setHasAtmos(false);
+    setSearchLoading(false);
+    setSearchDone(false);
+    setSearchResults([]);
     setTrack(null);
     setError('');
     hideHint();
@@ -260,7 +402,7 @@ export default function App() {
   };
 
   const schedulePoll = useCallback(
-    (jobId, attempt = 0) => {
+    (jobId, targetUrl, chosenFmt, attempt = 0) => {
       if (activeJobRef.current !== jobId) return;
 
       const delayMs = attempt === 0 ? 1000 : Math.min(2500, 1000 + attempt * 500);
@@ -310,8 +452,8 @@ export default function App() {
                 ? s.expires_at * 1000
                 : Date.now() + expireSec * 1000;
               const nextHistory = upsertHistoryItem({
-                url: urlRef.current.trim(),
-                format,
+                url: targetUrl,
+                format: chosenFmt,
                 title: s.title || '',
                 artist: s.artist || '',
                 artwork_url: s.artwork_url || '',
@@ -327,7 +469,7 @@ export default function App() {
             setBusy(false);
             setProgressState((p) => ({ ...p, visible: false }));
             setError(
-              'Could not download this Amazon Music link. Try another link or check logs below.',
+              'Could not download this Amazon Music track. Try another format or check logs below.',
             );
             refreshHealth();
           } else {
@@ -339,13 +481,13 @@ export default function App() {
               eta: s.eta,
               done: false,
             });
-            schedulePoll(jobId, 0);
+            schedulePoll(jobId, targetUrl, chosenFmt, 0);
           }
         } catch (pollErr) {
           if (pollErr?.name === 'AbortError' || activeJobRef.current !== jobId) return;
 
           if (attempt < MAX_POLL_RETRIES) {
-            schedulePoll(jobId, attempt + 1);
+            schedulePoll(jobId, targetUrl, chosenFmt, attempt + 1);
             return;
           }
 
@@ -362,91 +504,107 @@ export default function App() {
     [refreshHealth, stopPolling],
   );
 
-  const handleDownload = async () => {
-    const trimmed = url.trim();
-    if (!trimmed) {
-      showHint('Please paste an Amazon Music link first.', true);
-      inputRef.current?.focus();
-      return;
-    }
-    if (!isAmazonMusicUrl(trimmed)) {
-      showHint('Amazoe supports Amazon Music links only (music.amazon.*).', true);
-      inputRef.current?.focus();
-      return;
-    }
+  const handleDownloadFormat = useCallback(
+    async (chosenFmt) => {
+      const targetUrl = (selectedUrl || url).trim();
+      if (!isAmazonMusicUrl(targetUrl)) return;
 
-    if (trimmed !== lastPreviewUrlRef.current) {
-      runPreview(trimmed);
-    }
+      setLastFormat(chosenFmt);
+      // Instant local 48h cache hit — zero server load!
+      const localCached = findCachedHistory(targetUrl, chosenFmt);
+      if (localCached) {
+        stopPolling();
+        hideHint();
+        setError('');
+        setBusy(false);
+        if (localCached.title || localCached.artwork_url) {
+          setTrack({
+            title: localCached.title || 'Amazon Music Track',
+            artist: localCached.artist || '',
+            artwork_url: localCached.artwork_url || '',
+            platform: localCached.quality_label || 'Amazon Music',
+          });
+        }
+        setQualityLabel(localCached.quality_label || '');
+        setFiles(localCached.files || []);
+        setProgressState({
+          visible: true,
+          progress: 100,
+          label: 'Ready (instant local cache)',
+          eta: '',
+          done: true,
+        });
+        setLogs('[Cache] Instant hit from browser 48h history — zero server load.');
+        return;
+      }
 
-    // Instant local 48h cache hit — zero server load!
-    const localCached = findCachedHistory(trimmed, format);
-    if (localCached) {
       stopPolling();
       hideHint();
       setError('');
-      setBusy(false);
-      if (localCached.title || localCached.artwork_url) {
-        setPreviewLoading(false);
-        setTrack({
-          title: localCached.title || 'Amazon Music Track',
-          artist: localCached.artist || '',
-          artwork_url: localCached.artwork_url || '',
-          platform: localCached.quality_label || 'Amazon Music',
-        });
-      }
-      setQualityLabel(localCached.quality_label || '');
-      setFiles(localCached.files || []);
+      setFiles([]);
+      setQualityLabel('');
+      setBusy(true);
       setProgressState({
         visible: true,
-        progress: 100,
-        label: 'Ready (instant local cache)',
+        progress: 6,
+        label: 'Connecting...',
         eta: '',
-        done: true,
+        done: false,
       });
-      setLogs('[Cache] Instant hit from browser 48h history — zero server load.');
+      setLogs(`Starting Amazon Music download (${chosenFmt})...`);
+
+      try {
+        const started = await startDownloadJob(targetUrl, chosenFmt);
+        if (started.queue) setQueue(started.queue);
+        activeJobRef.current = started.job_id;
+        if (started.queue_position > 0) {
+          setProgressState({
+            visible: true,
+            progress: 4,
+            label: `Waiting in queue (#${started.queue_position})...`,
+            eta: '',
+            done: false,
+          });
+        }
+        schedulePoll(started.job_id, targetUrl, chosenFmt, 0);
+      } catch (startErr) {
+        stopPolling();
+        setBusy(false);
+        setProgressState((p) => ({ ...p, visible: false }));
+        const msg = startErr?.message || 'Could not reach the server. Check your connection.';
+        setError(msg);
+        setLogs(`Error: ${msg}`);
+      }
+    },
+    [hideHint, schedulePoll, selectedUrl, stopPolling, url],
+  );
+
+  const handleEnter = () => {
+    const trimmed = url.trim();
+    if (!trimmed) {
+      showHint('Type a song name to search or paste an Amazon Music link.', true);
+      inputRef.current?.focus();
       return;
     }
-
-    stopPolling();
-    hideHint();
-    setError('');
-    setFiles([]);
-    setQualityLabel('');
-    setBusy(true);
-    setProgressState({
-      visible: true,
-      progress: 6,
-      label: 'Connecting...',
-      eta: '',
-      done: false,
-    });
-    setLogs('Starting Amazon Music download...');
-
-    try {
-      const started = await startDownloadJob(trimmed, format);
-      if (started.queue) setQueue(started.queue);
-      activeJobRef.current = started.job_id;
-      if (started.queue_position > 0) {
-        setProgressState({
-          visible: true,
-          progress: 4,
-          label: `Waiting in queue (#${started.queue_position})...`,
-          eta: '',
-          done: false,
-        });
-      }
-      schedulePoll(started.job_id, 0);
-    } catch (startErr) {
-      stopPolling();
-      setBusy(false);
-      setProgressState((p) => ({ ...p, visible: false }));
-      const msg = startErr?.message || 'Could not reach the server. Check your connection.';
-      setError(msg);
-      setLogs(`Error: ${msg}`);
+    if (isAmazonMusicUrl(trimmed)) {
+      runPreviewAndProbe(trimmed);
+      return;
     }
+    if (/^https?:\/\//i.test(trimmed)) {
+      showHint('Amazon Music links only — or type a song name to search!', true);
+      inputRef.current?.focus();
+      return;
+    }
+    clearTimeout(searchTimerRef.current);
+    runSearch(trimmed);
   };
 
+  const trimmedInput = url.trim();
+  const showSearchButton =
+    trimmedInput.length >= 2 &&
+    !isAmazonMusicUrl(trimmedInput) &&
+    !/^https?:\/\//i.test(trimmedInput) &&
+    !busy;
   const cloudEnabled = health?.temp_storage?.enabled !== false;
 
   return (
@@ -468,7 +626,7 @@ export default function App() {
             Lossless Amazon Music.
           </h1>
           <p className="mx-auto max-w-md text-pretty text-sm text-zinc-400">
-            Clean filenames, embedded artwork, automatic quality fallback, and instant temp cloud links.
+            Search any song, see real server qualities, and tap to download instantly.
           </p>
         </motion.div>
 
@@ -487,29 +645,39 @@ export default function App() {
             onPasteEvent={handlePasteEvent}
             onPasteClick={handlePasteClick}
             onClear={handleClear}
-            onEnter={handleDownload}
+            onEnter={handleEnter}
+          />
+
+          {showSearchButton && (
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.985 }}
+              onClick={handleEnter}
+              className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-zinc-100 text-sm font-semibold text-zinc-950 transition-colors hover:bg-white"
+            >
+              <Search className="size-4" aria-hidden="true" />
+              <span>Search Amazon Music</span>
+            </motion.button>
+          )}
+
+          <SearchResults
+            loading={searchLoading}
+            searched={searchDone}
+            results={searchResults}
+            disabled={busy}
+            onSelect={handleSelectSearchResult}
           />
 
           <TrackPreview loading={previewLoading} track={track} />
 
           <QualitySelect
-            options={QUALITY_OPTIONS}
-            value={format}
+            loading={formatsLoading}
+            options={availableFormats}
+            hasAtmos={hasAtmos}
+            probed={formatsProbed}
             disabled={busy}
-            onChange={setFormat}
+            onDownloadFormat={handleDownloadFormat}
           />
-
-          <motion.button
-            type="button"
-            whileHover={busy ? undefined : { y: -1 }}
-            whileTap={busy ? undefined : { scale: 0.985 }}
-            disabled={busy}
-            onClick={handleDownload}
-            className="inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2.5 rounded-2xl bg-zinc-100 text-sm font-semibold text-zinc-950 transition-colors hover:bg-white disabled:cursor-wait disabled:opacity-75"
-          >
-            {busy ? <ActiveEqBars /> : <Download className="size-4" aria-hidden="true" />}
-            <span>{busy ? 'Downloading...' : 'Download Audio'}</span>
-          </motion.button>
 
           <ProgressPanel
             visible={progressState.visible}
@@ -538,22 +706,22 @@ export default function App() {
           <ReadyFiles
             files={files}
             qualityLabel={qualityLabel}
-            fallbackFormat={format}
+            fallbackFormat={lastFormat}
           />
 
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 border-t border-white/[0.06] pt-3.5 text-[11px] text-zinc-500">
             <span className="inline-flex items-center gap-1">
               <Sparkles className="size-3 text-sky-400" aria-hidden="true" />
-              Clean filenames
+              Real server formats
             </span>
             <span className="inline-flex items-center gap-1">
               <ShieldCheck className="size-3 text-sky-400" aria-hidden="true" />
-              Full cover &amp; tags
+              Clean filenames &amp; tags
             </span>
             {cloudEnabled && (
               <span className="inline-flex items-center gap-1">
                 <Cloud className="size-3 text-sky-400" aria-hidden="true" />
-                tmpfiles.org links
+                48h tmpfiles cache
               </span>
             )}
           </div>

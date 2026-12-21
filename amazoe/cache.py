@@ -71,9 +71,23 @@ def set_cached_result(
         LINK_CACHE[key] = record
 
 
+MAX_JOB_RUNTIME_SEC = 180.0
+
+
+def _expire_stale_jobs_locked(now: float) -> None:
+    """Mark orphaned/stuck running jobs as error so the queue count never freezes."""
+    for j in JOBS.values():
+        if j.get("status") == "running" and (now - j.get("started_at", now)) > MAX_JOB_RUNTIME_SEC:
+            j["status"] = "error"
+            j["in_queue"] = False
+            j["stage"] = "Timed out"
+
+
 def get_queue_stats() -> dict[str, int]:
     """Return live count of currently active and queued download jobs."""
+    now = time.time()
     with JOBS_LOCK:
+        _expire_stale_jobs_locked(now)
         running = sum(1 for j in JOBS.values() if j.get("status") == "running")
         queued = sum(
             1
@@ -90,7 +104,9 @@ def get_queue_stats() -> dict[str, int]:
 
 def get_job_queue_position(job_id: str) -> int:
     """Return 1-based queue position for a waiting job, or 0 if active/done."""
+    now = time.time()
     with JOBS_LOCK:
+        _expire_stale_jobs_locked(now)
         waiting = [
             j
             for j in JOBS.values()

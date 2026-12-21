@@ -29,10 +29,40 @@ from amazoe.config import (
 )
 from amazoe.health import get_system_health
 from amazoe.preview import fetch_url_preview
+from amazoe.probe import probe_amazon_formats
+from amazoe.search import search_amazon_music
 from amazoe.uploader import extract_tmpfiles_download_url
 from amazoe.worker import run_download_job
 
 bp = Blueprint("amazoe", __name__)
+
+
+@bp.route("/api/formats", methods=["GET", "POST", "OPTIONS"])
+def api_formats():
+    if request.method == "OPTIONS":
+        return ("", 204)
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        url = (data.get("url") or "").strip()
+    else:
+        url = (request.args.get("url") or "").strip()
+    if not url or not is_amazon_music_url(url):
+        return jsonify({"ok": False, "error": "Provide a valid Amazon Music URL."}), 400
+    return jsonify(probe_amazon_formats(url))
+
+
+@bp.route("/api/search", methods=["GET", "OPTIONS"])
+def api_search():
+    if request.method == "OPTIONS":
+        return ("", 204)
+    query = (request.args.get("q") or "").strip()
+    if len(query) < 2:
+        return jsonify({"ok": False, "error": "Enter at least 2 characters to search.", "results": []}), 400
+    try:
+        results = search_amazon_music(query, limit=8)
+        return jsonify({"ok": True, "query": query, "results": results})
+    except Exception:
+        return jsonify({"ok": False, "error": "Search temporarily unavailable.", "results": []}), 502
 
 
 @bp.route("/api/preview", methods=["POST", "OPTIONS"])
