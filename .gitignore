@@ -6,3 +6,7 @@ venv/
 downloads/
 _config.json
 *.log
+
+# Frontend
+web/node_modules/
+web/.vite/
