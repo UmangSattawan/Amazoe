@@ -73,10 +73,11 @@ export function RecentHistory({ items, onRemove, onClearAll }) {
             if (!file) return null;
             const isCloud = file.storage === 'tmpfiles';
             const cleanName = file.name || item.title || 'Audio file';
+            const saveTarget = file.page_url || file.direct_url;
             const saveHref = isCloud
-              ? `/api/save?url=${encodeURIComponent(file.direct_url)}&name=${encodeURIComponent(cleanName)}`
+              ? `/api/save?url=${encodeURIComponent(saveTarget)}&name=${encodeURIComponent(cleanName)}`
               : file.direct_url;
-            const copyUrl = file.full_url || file.direct_url;
+            const copyUrl = file.page_url || file.full_url || file.direct_url;
             const showArt = isValidHttpUrl(item.artwork_url);
 
             return (

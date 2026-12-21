@@ -43,12 +43,13 @@ export function ReadyFiles({ files, qualityLabel, fallbackFormat }) {
           {files.map((file, idx) => {
             const isCloud = file.storage === 'tmpfiles';
             const cleanName = file.name || 'Audio file';
-            // Stream tmpfiles.org downloads through /api/save so browsers preserve
-            // exact spaces, capitalization, and parentheses (zero server disk used).
+            // Always pass page_url first so /api/save fetches a fresh signed token
+            // with matching cookies and streams the real binary (never a 2KB HTML page).
+            const saveTarget = file.page_url || file.direct_url;
             const linkHref = isCloud
-              ? `/api/save?url=${encodeURIComponent(file.direct_url)}&name=${encodeURIComponent(cleanName)}`
+              ? `/api/save?url=${encodeURIComponent(saveTarget)}&name=${encodeURIComponent(cleanName)}`
               : file.direct_url;
-            const copyUrl = file.full_url || file.direct_url;
+            const copyUrl = file.page_url || file.full_url || file.direct_url;
             const displayQuality =
               file.quality_label || qualityLabel || String(fallbackFormat || '').toUpperCase();
             const expireMin = file.expires_in_sec

@@ -1,5 +1,6 @@
 """Flask HTTP routes for Amazoe (Amazon Music Lossless Studio)."""
 
+import mimetypes
 import re
 import threading
 import urllib.parse
@@ -26,6 +27,7 @@ from amazoe.config import (
 )
 from amazoe.health import get_system_health
 from amazoe.preview import fetch_url_preview
+from amazoe.uploader import extract_tmpfiles_download_url
 from amazoe.worker import run_download_job
 
 bp = Blueprint("amazoe", __name__)
@@ -153,7 +155,7 @@ def api_status(job_id: str):
 
 @bp.route("/api/save", methods=["GET"])
 def api_save():
-    """Zero-disk streaming proxy that preserves the exact clean filename in Content-Disposition."""
+    """Zero-disk streaming proxy that resolves fresh tmpfiles.org tokens & preserves exact filenames."""
     src_url = (request.args.get("url") or "").strip()
     raw_name = (request.args.get("name") or "track.flac").strip()
 
@@ -161,7 +163,7 @@ def api_save():
     if (
         parsed.scheme != "https"
         or parsed.netloc.lower() != "tmpfiles.org"
-        or not parsed.path.startswith("/dl/")
+        or not parsed.path.strip("/")
     ):
         return jsonify({"error": "Invalid download source"}), 400
 
@@ -171,24 +173,62 @@ def api_save():
     ascii_name = safe_name.encode("ascii", "ignore").decode("ascii").strip() or "track.flac"
     utf8_name = urllib.parse.quote(safe_name, safe="")
 
+    session = requests.Session()
+    req_headers = {"User-Agent": "Mozilla/5.0"}
+    upstream = None
+
     try:
-        upstream = requests.get(
-            src_url,
-            stream=True,
-            timeout=(15, 180),
-            headers={"User-Agent": "Mozilla/5.0"},
-        )
-        upstream.raise_for_status()
+        current_url = src_url
+        for _ in range(3):
+            upstream = session.get(
+                current_url,
+                stream=True,
+                timeout=(15, 180),
+                headers=req_headers,
+                allow_redirects=True,
+            )
+            upstream.raise_for_status()
+            ctype = (upstream.headers.get("Content-Type") or "").lower()
+
+            # tmpfiles.org returns an HTML page when given a page URL OR an expired /dl/ token.
+            # Extract the fresh signed download URL and re-request using the same session cookies.
+            if "text/html" in ctype:
+                page_html = upstream.text
+                upstream.close()
+                upstream = None
+                next_url = extract_tmpfiles_download_url(page_html)
+                if not next_url or next_url == current_url:
+                    return (
+                        jsonify({"error": "Temporary file link expired or unavailable."}),
+                        410,
+                    )
+                req_headers["Referer"] = current_url
+                current_url = next_url
+                continue
+            break
+
+        if upstream is None:
+            return jsonify({"error": "Could not resolve direct audio stream."}), 502
     except Exception:
-        return jsonify({"error": "Could not fetch temporary file"}), 502
+        if upstream is not None:
+            upstream.close()
+        session.close()
+        return jsonify({"error": "Could not fetch temporary file."}), 502
+
+    guessed_mime = mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
+    upstream_ctype = (upstream.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    final_ctype = (
+        upstream_ctype
+        if upstream_ctype and upstream_ctype not in ("text/html", "application/octet-stream")
+        else guessed_mime
+    )
 
     headers = {
+        "Content-Type": final_ctype,
         "Content-Disposition": f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{utf8_name}',
         "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
     }
-    content_type = upstream.headers.get("Content-Type")
-    if content_type:
-        headers["Content-Type"] = content_type
     content_len = upstream.headers.get("Content-Length")
     if content_len:
         headers["Content-Length"] = content_len
@@ -200,6 +240,7 @@ def api_save():
                     yield chunk
         finally:
             upstream.close()
+            session.close()
 
     return Response(stream_with_context(_generate()), headers=headers)
 
