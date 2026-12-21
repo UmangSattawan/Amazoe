@@ -74,6 +74,7 @@ export default function App() {
   const [history, setHistory] = useState(() => loadHistory());
 
   const [health, setHealth] = useState(null);
+  const [queue, setQueue] = useState({ active: 0, queued: 0, total: 0 });
   const [serverStatus, setServerStatus] = useState('online');
   const [logs, setLogs] = useState('');
 
@@ -114,6 +115,7 @@ export default function App() {
     try {
       const data = await fetchHealth();
       setHealth(data);
+      if (data.queue) setQueue(data.queue);
       setServerStatus('online');
     } catch {
       setServerStatus('offline');
@@ -274,6 +276,7 @@ export default function App() {
 
           if (s.logs) setLogs(s.logs);
           if (s.health) setHealth(s.health);
+          if (s.queue) setQueue(s.queue);
 
           if (s.title || s.artwork_url) {
             setPreviewLoading(false);
@@ -421,9 +424,19 @@ export default function App() {
     setLogs('Starting Amazon Music download...');
 
     try {
-      const { job_id: jobId } = await startDownloadJob(trimmed, format);
-      activeJobRef.current = jobId;
-      schedulePoll(jobId, 0);
+      const started = await startDownloadJob(trimmed, format);
+      if (started.queue) setQueue(started.queue);
+      activeJobRef.current = started.job_id;
+      if (started.queue_position > 0) {
+        setProgressState({
+          visible: true,
+          progress: 4,
+          label: `Waiting in queue (#${started.queue_position})...`,
+          eta: '',
+          done: false,
+        });
+      }
+      schedulePoll(started.job_id, 0);
     } catch (startErr) {
       stopPolling();
       setBusy(false);
@@ -442,6 +455,7 @@ export default function App() {
         <StudioHeader
           status={serverStatus}
           ramPercent={health?.ram_percent ?? 0}
+          queue={queue}
         />
 
         <motion.div

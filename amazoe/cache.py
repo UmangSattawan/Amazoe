@@ -71,12 +71,45 @@ def set_cached_result(
         LINK_CACHE[key] = record
 
 
+def get_queue_stats() -> dict[str, int]:
+    """Return live count of currently active and queued download jobs."""
+    with JOBS_LOCK:
+        running = sum(1 for j in JOBS.values() if j.get("status") == "running")
+        queued = sum(
+            1
+            for j in JOBS.values()
+            if j.get("status") == "running" and j.get("in_queue")
+        )
+    active = max(0, running - queued)
+    return {
+        "active": active,
+        "queued": queued,
+        "total": running,
+    }
+
+
+def get_job_queue_position(job_id: str) -> int:
+    """Return 1-based queue position for a waiting job, or 0 if active/done."""
+    with JOBS_LOCK:
+        waiting = [
+            j
+            for j in JOBS.values()
+            if j.get("status") == "running" and j.get("in_queue")
+        ]
+        waiting.sort(key=lambda item: item.get("started_at", 0.0))
+        for idx, item in enumerate(waiting, start=1):
+            if item.get("job_id") == job_id:
+                return idx
+    return 0
+
+
 def create_job() -> dict[str, Any]:
     """Allocate and register a fresh queued download job."""
     job_id = uuid.uuid4().hex[:8]
     job: dict[str, Any] = {
         "job_id": job_id,
         "status": "running",
+        "in_queue": True,
         "progress": 5,
         "eta": "--",
         "stage": "Queued...",

@@ -17,6 +17,7 @@ export function isValidHttpUrl(value) {
 
 export function friendlyStage(stage) {
   const s = String(stage || '').toLowerCase();
+  if (s.includes('waiting in queue')) return stage;
   if (!s || s.includes('queued')) return 'Starting request...';
   if (s.includes('fetching from amazon')) return 'Connecting to Amazon Music...';
   if (s.includes('checking amazon')) return 'Checking available quality...';

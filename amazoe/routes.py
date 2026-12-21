@@ -13,6 +13,8 @@ from amazoe.cache import (
     create_job,
     get_cached_result,
     get_job,
+    get_job_queue_position,
+    get_queue_stats,
     remove_job_dir,
 )
 from amazoe.config import (
@@ -71,6 +73,7 @@ def api_health():
                 "provider": "tmpfiles.org" if TMPFILES_ENABLED else "server",
                 "expire_minutes": TMPFILES_EXPIRE_SECONDS // 60,
             },
+            "queue": get_queue_stats(),
             **health,
         }
     )
@@ -142,7 +145,14 @@ def api_download():
         daemon=True,
     ).start()
 
-    return jsonify({"job_id": job_id, "status_url": f"{base_url}/api/status/{job_id}"})
+    return jsonify(
+        {
+            "job_id": job_id,
+            "queue": get_queue_stats(),
+            "queue_position": get_job_queue_position(job_id),
+            "status_url": f"{base_url}/api/status/{job_id}",
+        }
+    )
 
 
 @bp.route("/api/status/<job_id>", methods=["GET", "OPTIONS"])
@@ -150,7 +160,17 @@ def api_status(job_id: str):
     job = get_job(job_id)
     if not job:
         return jsonify({"error": "Job not found"}), 404
-    return jsonify({**job, "health": get_system_health()})
+    queue_pos = get_job_queue_position(job_id) if job.get("in_queue") else 0
+    if queue_pos > 0:
+        job["stage"] = f"Waiting in queue (#{queue_pos})..."
+    return jsonify(
+        {
+            **job,
+            "queue_position": queue_pos,
+            "queue": get_queue_stats(),
+            "health": get_system_health(),
+        }
+    )
 
 
 @bp.route("/api/save", methods=["GET"])

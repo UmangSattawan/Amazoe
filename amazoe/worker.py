@@ -17,6 +17,7 @@ from amazoe.cache import (
     JOBS_LOCK,
     append_log,
     cleanup_old_cache,
+    get_job_queue_position,
     remove_job_dir,
     resolve_job_dir,
     set_cached_result,
@@ -348,7 +349,26 @@ def run_download_job(job_id: str, url: str, fmt: str, base_url: str) -> None:
         return
 
     job_dir = resolve_job_dir(job_id)
-    with DOWNLOAD_LOCK:
+
+    # Check if another user's download is already running and show queue position immediately
+    acquired_immediately = DOWNLOAD_LOCK.acquire(blocking=False)
+    if not acquired_immediately:
+        pos = get_job_queue_position(job_id)
+        _set_job_fields(
+            job,
+            in_queue=True,
+            progress=4,
+            eta="--",
+            stage=f"Waiting in queue (#{pos or 1})...",
+        )
+        append_log(
+            job,
+            f"[Queue] Another download is running. Position #{pos or 1} — starting automatically next.",
+        )
+        DOWNLOAD_LOCK.acquire()
+
+    _set_job_fields(job, in_queue=False)
+    try:
         cleanup_old_cache()
         job_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -425,11 +445,12 @@ def run_download_job(job_id: str, url: str, fmt: str, base_url: str) -> None:
                     eta="00:00",
                     stage="Done",
                     status="done",
+                    in_queue=False,
                 )
                 append_log(job, "Done! Ready to download.")
             else:
                 health = get_system_health()
-                _set_job_fields(job, status="error", stage="Failed", eta="--")
+                _set_job_fields(job, status="error", in_queue=False, stage="Failed", eta="--")
                 append_log(
                     job,
                     f"Failed: Track unavailable on Amazon Music. "
@@ -439,7 +460,7 @@ def run_download_job(job_id: str, url: str, fmt: str, base_url: str) -> None:
                 shutil.rmtree(job_dir, ignore_errors=True)
         except Exception as exc:
             health = get_system_health()
-            _set_job_fields(job, status="error", stage="Failed", eta="--")
+            _set_job_fields(job, status="error", in_queue=False, stage="Failed", eta="--")
             append_log(
                 job,
                 f"Error: {exc} "
@@ -448,3 +469,5 @@ def run_download_job(job_id: str, url: str, fmt: str, base_url: str) -> None:
             shutil.rmtree(job_dir, ignore_errors=True)
         finally:
             gc.collect()
+    finally:
+        DOWNLOAD_LOCK.release()
