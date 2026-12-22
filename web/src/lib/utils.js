@@ -8,7 +8,11 @@ export function cn(...inputs) {
 export function isAmazonMusicUrl(value) {
   const low = String(value || '').trim().toLowerCase();
   if (!/^https?:\/\//i.test(low)) return false;
-  return low.includes('music.amazon.') || low.includes('amazon.');
+  return (
+    low.includes('music.amazon.') ||
+    low.includes('amazon.') ||
+    low.includes('music.apple.com')
+  );
 }
 
 export function isValidHttpUrl(value) {

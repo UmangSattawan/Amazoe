@@ -124,8 +124,56 @@ def _fallback_formats() -> dict[str, Any]:
     }
 
 
+def _apple_catalog_formats() -> dict[str, Any]:
+    """Formats offered for verified search results (Amazon first, Apple Music lossless backup)."""
+    return {
+        "ok": True,
+        "probed": True,
+        "asin": None,
+        "duration_ms": None,
+        "has_atmos": False,
+        "formats": [
+            {
+                "id": "lossless-16",
+                "title": "FLAC 16-bit",
+                "detail": "16-bit / 44.1kHz · Phone-safe",
+                "tag": "CD",
+                "sample_rate": 44100,
+                "phone_locked": False,
+            },
+            {
+                "id": "lossless-24",
+                "title": "FLAC 24-bit",
+                "detail": "Hi-Res Studio Master",
+                "tag": "Hi-Res",
+                "sample_rate": None,
+                "phone_locked": False,
+            },
+            {
+                "id": "mp3",
+                "title": "MP3 320k",
+                "detail": "Universal · Small file",
+                "tag": "320k",
+                "sample_rate": 48000,
+                "phone_locked": False,
+            },
+            {
+                "id": "aac",
+                "title": "AAC",
+                "detail": "Compact · Fast save",
+                "tag": "Lite",
+                "sample_rate": 48000,
+                "phone_locked": False,
+            },
+        ],
+    }
+
+
 def probe_amazon_formats(url: str) -> dict[str, Any]:
     """Return real available download formats for an Amazon Music URL with live cache flags."""
+    if "music.apple.com" in (url or "").lower():
+        return _attach_live_cache(url, _apple_catalog_formats())
+
     asin = extract_amazon_asin(url)
     if not asin:
         return _attach_live_cache(url, _fallback_formats())

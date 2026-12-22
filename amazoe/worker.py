@@ -93,13 +93,15 @@ def run_amazon_engine(
     url: str,
     fmt: str,
 ) -> None:
-    """Execute the bundled Antra JSON CLI locked strictly to Amazon Music."""
+    """Execute Antra JSON CLI (Amazon-only for Amazon links, Amazon+Apple for search picks)."""
     cfg_path = job_dir / "_config.json"
+    is_apple = "music.apple.com" in (url or "").lower()
+    sources = ["amazon", "apple"] if is_apple else ["amazon"]
     cfg = {
         "download_path": str(job_dir),
         "output_format": fmt,
         "soulseek_enabled": False,
-        "sources_enabled": ["amazon"],
+        "sources_enabled": sources,
     }
     cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
 

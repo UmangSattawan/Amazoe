@@ -32,10 +32,11 @@ TMPFILES_MAX_BYTES = 98 * 1024 * 1024  # Safe buffer below tmpfiles.org 100 MiB 
 
 AUDIO_EXTENSIONS = frozenset({".flac", ".mp3", ".m4a", ".aac", ".opus", ".wav"})
 
-# Amazon Music only
+# Amazon Music direct links + Apple Music URLs produced by built-in song search
 SUPPORTED_DOMAINS = (
     "music.amazon.",
     "amazon.",
+    "music.apple.com",
 )
 
 FORMATS = [

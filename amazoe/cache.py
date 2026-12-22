@@ -28,15 +28,24 @@ MAX_CACHED_LINKS = 250
 MAX_JOB_RUNTIME_SEC = 180.0
 
 _ASIN_PATH_RE = re.compile(r"/(?:tracks|albums)/(B[0-9A-Z]{9})", re.I)
+_APPLE_ID_RE = re.compile(r"/(\d{6,})(?:$|[/?])")
 
 
 def _extract_track_identity(url: str) -> str:
-    """Normalize Amazon Music URLs across storefronts by ASIN (prefers ?trackAsin=)."""
+    """Normalize Amazon Music (ASIN) & Apple Music (track ID) URLs for shared caching."""
     raw = (url or "").strip()
     if not raw:
         return ""
     parsed = urllib.parse.urlparse(raw)
+    host = parsed.netloc.lower()
     qs = urllib.parse.parse_qs(parsed.query)
+    if "music.apple.com" in host:
+        i_param = (qs.get("i") or [""])[0].strip()
+        if i_param.isdigit():
+            return f"apple:{i_param}"
+        m_apple = _APPLE_ID_RE.search(parsed.path)
+        if m_apple:
+            return f"apple:{m_apple.group(1)}"
     track_asin = (qs.get("trackAsin") or [""])[0].strip().upper()
     if re.fullmatch(r"B[0-9A-Z]{9}", track_asin):
         return f"asin:{track_asin}"
