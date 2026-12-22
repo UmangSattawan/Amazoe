@@ -74,10 +74,11 @@ def _attach_live_cache(url: str, result: dict[str, Any]) -> dict[str, Any]:
         copy["cached_expires_at"] = exp
         formats.append(copy)
 
-    best_id = formats[0]["id"] if formats else None
+    best_fmt = next((f for f in formats if f.get("available", True)), None)
+    best_id = best_fmt["id"] if best_fmt else None
     best_label = (
-        f"{formats[0]['title']} · {formats[0]['detail'].split(' · ')[0]}"
-        if formats
+        f"{best_fmt['title']} · {best_fmt['detail'].split(' · ')[0]}"
+        if best_fmt
         else ""
     )
     return {
@@ -220,6 +221,19 @@ def probe_amazon_formats(url: str) -> dict[str, Any]:
                 "tag": "Hi-Res" if not over_48 else f"{sr_label}",
                 "sample_rate": sr24,
                 "phone_locked": over_48,
+                "available": True,
+            }
+        )
+    else:
+        options.append(
+            {
+                "id": "lossless-24",
+                "title": "FLAC 24-bit",
+                "detail": "Not available on track",
+                "tag": "N/A",
+                "sample_rate": None,
+                "phone_locked": False,
+                "available": False,
             }
         )
 
@@ -235,30 +249,45 @@ def probe_amazon_formats(url: str) -> dict[str, Any]:
                 "tag": "CD",
                 "sample_rate": sr16,
                 "phone_locked": False,
+                "available": True,
+            }
+        )
+    else:
+        options.append(
+            {
+                "id": "lossless-16",
+                "title": "FLAC 16-bit",
+                "detail": "Not available on track",
+                "tag": "N/A",
+                "sample_rate": None,
+                "phone_locked": False,
+                "available": False,
             }
         )
 
-    if any(f in raw_formats for f in ("flac-24", "flac-16", "opus", "opus-ld")):
-        options.append(
-            {
-                "id": "mp3",
-                "title": "MP3 320k",
-                "detail": "Universal · Small file",
-                "tag": "320k",
-                "sample_rate": 48000,
-                "phone_locked": False,
-            }
-        )
-        options.append(
-            {
-                "id": "aac",
-                "title": "AAC",
-                "detail": "Compact · Fast save",
-                "tag": "Lite",
-                "sample_rate": 48000,
-                "phone_locked": False,
-            }
-        )
+    has_any_audio = any(f in raw_formats for f in ("flac-24", "flac-16", "opus", "opus-ld"))
+    options.append(
+        {
+            "id": "mp3",
+            "title": "MP3 320k",
+            "detail": "Universal · Small file" if has_any_audio else "Not available",
+            "tag": "320k" if has_any_audio else "N/A",
+            "sample_rate": 48000 if has_any_audio else None,
+            "phone_locked": False,
+            "available": has_any_audio,
+        }
+    )
+    options.append(
+        {
+            "id": "aac",
+            "title": "AAC",
+            "detail": "Compact · Fast save" if has_any_audio else "Not available",
+            "tag": "Lite" if has_any_audio else "N/A",
+            "sample_rate": 48000 if has_any_audio else None,
+            "phone_locked": False,
+            "available": has_any_audio,
+        }
+    )
 
     if not options:
         return _attach_live_cache(url, _fallback_formats())

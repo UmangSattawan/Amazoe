@@ -1,4 +1,4 @@
-import { Check, Loader2, Sparkles } from 'lucide-react';
+import { Check, Loader2, Sparkles, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { cn } from '../lib/utils';
 
@@ -12,7 +12,7 @@ export function QualitySelect({
   onSelectFormat,
 }) {
   const visible = loading || (options && options.length > 0);
-  const cachedCount = options.filter((o) => o.cached).length;
+  const cachedCount = options.filter((o) => o.cached && o.available !== false).length;
 
   return (
     <AnimatePresence initial={false}>
@@ -64,8 +64,9 @@ export function QualitySelect({
               aria-label="Select audio quality"
             >
               {options.map((opt, idx) => {
-                const isSelected = selectedId === opt.id;
-                const isCached = Boolean(opt.cached);
+                const isUnavailable = opt.available === false;
+                const isSelected = !isUnavailable && selectedId === opt.id;
+                const isCached = !isUnavailable && Boolean(opt.cached);
 
                 return (
                   <motion.button
@@ -73,48 +74,62 @@ export function QualitySelect({
                     type="button"
                     role="radio"
                     aria-checked={isSelected}
-                    disabled={disabled}
+                    aria-disabled={isUnavailable || disabled}
+                    disabled={disabled || isUnavailable}
                     initial={{ opacity: 0, y: 5 }}
-                    animate={{ opacity: 1, y: 0 }}
+                    animate={{ opacity: isUnavailable ? 0.65 : 1, y: 0 }}
                     transition={{
                       duration: 0.16,
                       delay: Math.min(idx, 4) * 0.03,
                       ease: 'easeOut',
                     }}
-                    whileHover={disabled ? undefined : { y: -1 }}
-                    whileTap={disabled ? undefined : { scale: 0.975 }}
-                    onClick={() => onSelectFormat(opt.id)}
+                    whileHover={disabled || isUnavailable ? undefined : { y: -1 }}
+                    whileTap={disabled || isUnavailable ? undefined : { scale: 0.975 }}
+                    onClick={() => {
+                      if (!isUnavailable) onSelectFormat(opt.id);
+                    }}
                     className={cn(
-                      'relative flex min-h-[62px] cursor-pointer flex-col items-start justify-center gap-1 overflow-hidden rounded-xl border p-2.5 text-left transition-colors duration-150 sm:p-3',
-                      isSelected && isCached
-                        ? 'border-emerald-400/70 bg-emerald-500/[0.14] ring-1 ring-emerald-400/30'
-                        : isSelected
-                          ? 'border-sky-400/70 bg-[#182433] ring-1 ring-sky-400/25'
-                          : isCached
-                            ? 'border-emerald-400/30 bg-emerald-500/[0.06] hover:border-emerald-400/55'
-                            : opt.phone_locked
-                              ? 'border-amber-400/25 bg-[#1C1A16] hover:border-amber-400/50'
-                              : 'border-white/[0.08] bg-[#181B23] hover:border-white/20 hover:bg-[#1D212B]',
-                      'disabled:cursor-not-allowed disabled:opacity-55',
+                      'relative flex min-h-[62px] flex-col items-start justify-center gap-1 overflow-hidden rounded-xl border p-2.5 text-left transition-colors duration-150 sm:p-3',
+                      isUnavailable
+                        ? 'cursor-not-allowed border-red-400/20 bg-red-500/[0.05]'
+                        : isSelected && isCached
+                          ? 'cursor-pointer border-emerald-400/70 bg-emerald-500/[0.14] ring-1 ring-emerald-400/30'
+                          : isSelected
+                            ? 'cursor-pointer border-sky-400/70 bg-[#182433] ring-1 ring-sky-400/25'
+                            : isCached
+                              ? 'cursor-pointer border-emerald-400/30 bg-emerald-500/[0.06] hover:border-emerald-400/55'
+                              : opt.phone_locked
+                                ? 'cursor-pointer border-amber-400/25 bg-[#1C1A16] hover:border-amber-400/50'
+                                : 'cursor-pointer border-white/[0.08] bg-[#181B23] hover:border-white/20 hover:bg-[#1D212B]',
+                      disabled && !isUnavailable && 'cursor-not-allowed opacity-55',
                     )}
                   >
                     <div className="flex w-full items-center justify-between gap-1.5">
                       <span
                         className={cn(
                           'truncate text-xs font-semibold',
-                          isSelected && isCached
-                            ? 'text-emerald-200'
-                            : isSelected
-                              ? 'text-sky-200'
-                              : isCached
-                                ? 'text-emerald-300'
-                                : 'text-zinc-100',
+                          isUnavailable
+                            ? 'text-zinc-500 line-through'
+                            : isSelected && isCached
+                              ? 'text-emerald-200'
+                              : isSelected
+                                ? 'text-sky-200'
+                                : isCached
+                                  ? 'text-emerald-300'
+                                  : 'text-zinc-100',
                         )}
                       >
                         {opt.title}
                       </span>
 
-                      {isCached ? (
+                      {isUnavailable ? (
+                        <span
+                          className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-red-500/20 text-red-400"
+                          title="Not available for this track"
+                        >
+                          <X className="size-2.5" strokeWidth={3} aria-hidden="true" />
+                        </span>
+                      ) : isCached ? (
                         <span
                           className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-zinc-950"
                           title="Already cached (instant)"
@@ -142,16 +157,22 @@ export function QualitySelect({
                     <p
                       className={cn(
                         'w-full truncate text-[10px] tabular-nums',
-                        isCached
-                          ? 'text-emerald-300/85'
-                          : opt.phone_locked
-                            ? 'text-amber-300/80'
-                            : isSelected
-                              ? 'text-sky-300/85'
-                              : 'text-zinc-400',
+                        isUnavailable
+                          ? 'font-medium text-red-400/90'
+                          : isCached
+                            ? 'text-emerald-300/85'
+                            : opt.phone_locked
+                              ? 'text-amber-300/80'
+                              : isSelected
+                                ? 'text-sky-300/85'
+                                : 'text-zinc-400',
                       )}
                     >
-                      {isCached ? 'Already cached · Instant' : opt.detail}
+                      {isUnavailable
+                        ? 'Unavailable'
+                        : isCached
+                          ? 'Already cached · Instant'
+                          : opt.detail}
                     </p>
                   </motion.button>
                 );

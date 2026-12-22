@@ -174,13 +174,13 @@ export default function App() {
 
   // Compute the exact quality badge shown on the big TrackPreview card
   const activeFormatObj = useMemo(() => {
-    if (mergedFormats.length === 0) return null;
+    const selectable = mergedFormats.filter((f) => f.available !== false);
+    if (selectable.length === 0) return null;
     if (selectedFormat) {
-      const match = mergedFormats.find((f) => f.id === selectedFormat);
+      const match = selectable.find((f) => f.id === selectedFormat);
       if (match) return match;
     }
-    // Default to highest available quality (index 0)
-    return mergedFormats[0];
+    return selectable[0];
   }, [mergedFormats, selectedFormat]);
 
   const previewBadgeLabel = useMemo(() => {
@@ -511,7 +511,17 @@ export default function App() {
 
   const markFormatCachedLocally = useCallback((fmtId) => {
     setAvailableFormats((prev) =>
-      prev.map((opt) => (opt.id === fmtId ? { ...opt, cached: true } : opt)),
+      prev.map((opt) => (opt.id === fmtId ? { ...opt, cached: true, available: true } : opt)),
+    );
+  }, []);
+
+  const markFormatUnavailable = useCallback((fmtId) => {
+    setAvailableFormats((prev) =>
+      prev.map((opt) =>
+        opt.id === fmtId
+          ? { ...opt, available: false, cached: false, detail: 'Not available on track', tag: 'N/A' }
+          : opt,
+      ),
     );
   }, []);
 
@@ -560,8 +570,26 @@ export default function App() {
             setQualityLabel(s.quality_label || '');
             const doneFiles = s.files || [];
             setFiles(doneFiles);
+            if (doneFiles.length > 0) {
+              // If the requested quality wasn't actually available, mark it with ✗ Unavailable
+              if (s.quality_mismatch) {
+                markFormatUnavailable(chosenFmt);
+                const deliveredLower = String(s.quality_label || '').toLowerCase();
+                if (deliveredLower.includes('16-bit') || deliveredLower.includes('16bit')) {
+                  setSelectedFormat('lossless-16');
+                  if (doneFiles[0]?.storage === 'tmpfiles') {
+                    markFormatCachedLocally('lossless-16');
+                  }
+                } else if (deliveredLower.includes('mp3')) {
+                  setSelectedFormat('mp3');
+                } else if (deliveredLower.includes('aac')) {
+                  setSelectedFormat('aac');
+                }
+              } else if (doneFiles[0]?.storage === 'tmpfiles') {
+                markFormatCachedLocally(chosenFmt);
+              }
+            }
             if (doneFiles.length > 0 && doneFiles[0]?.storage === 'tmpfiles') {
-              markFormatCachedLocally(chosenFmt);
               const expireSec = Number(doneFiles[0].expires_in_sec) || 172800;
               const expiresAt = s.expires_at
                 ? s.expires_at * 1000
@@ -616,7 +644,7 @@ export default function App() {
         }
       }, delayMs);
     },
-    [markFormatCachedLocally, refreshHealth, stopPolling],
+    [markFormatCachedLocally, markFormatUnavailable, refreshHealth, stopPolling],
   );
 
   const handleDownloadFormat = useCallback(
