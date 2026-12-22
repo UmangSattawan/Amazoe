@@ -92,11 +92,16 @@ def run_amazon_engine(
     job_dir: Path,
     url: str,
     fmt: str,
+    sources_override: list[str] | None = None,
 ) -> None:
-    """Execute Antra JSON CLI (Amazon-only for Amazon links, Amazon+Apple for search picks)."""
+    """Execute Antra JSON CLI tuned for fastest native resolution per platform."""
     cfg_path = job_dir / "_config.json"
     is_apple = "music.apple.com" in (url or "").lower()
-    sources = ["amazon", "apple"] if is_apple else ["amazon"]
+    if sources_override is not None:
+        sources = list(sources_override)
+    else:
+        # Native source first = zero wasted cross-platform lookup time!
+        sources = ["apple"] if is_apple else ["amazon"]
     cfg = {
         "download_path": str(job_dir),
         "output_format": fmt,
@@ -376,12 +381,14 @@ def run_download_job(job_id: str, url: str, fmt: str, base_url: str) -> None:
         try:
             files: list[Path] = []
             fmt_chain = _quality_fallback_chain(fmt)
+            is_apple = "music.apple.com" in (url or "").lower()
+            primary_label = "Apple Music" if is_apple else "Amazon Music"
 
             for idx, attempt_fmt in enumerate(fmt_chain):
                 if idx == 0:
-                    _set_job_fields(job, stage="Fetching from Amazon Music...")
+                    _set_job_fields(job, stage=f"Fetching from {primary_label}...")
                     update_eta(job, 12)
-                    append_log(job, f"Fetching Amazon Music ({attempt_fmt})...")
+                    append_log(job, f"Fetching {primary_label} ({attempt_fmt})...")
                 else:
                     _set_job_fields(
                         job,
@@ -396,6 +403,14 @@ def run_download_job(job_id: str, url: str, fmt: str, base_url: str) -> None:
                 files = _collect_audio_files(job_dir)
                 if files:
                     break
+
+            # If native Apple lookup missed, try Amazon as fast backup
+            if not files and is_apple:
+                _set_job_fields(job, stage="Trying Amazon Music backup...")
+                update_eta(job, max(job["progress"], 48))
+                append_log(job, "[Fallback] Trying Amazon Music lossless mirror...")
+                run_amazon_engine(job, job_dir, url, "source", sources_override=["amazon"])
+                files = _collect_audio_files(job_dir)
 
             if files:
                 file_entries, all_offloaded, q_summary = _publish_files(

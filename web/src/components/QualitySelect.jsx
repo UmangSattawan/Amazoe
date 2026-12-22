@@ -1,4 +1,4 @@
-import { Check, Download, Loader2, Sparkles } from 'lucide-react';
+import { Check, Loader2, Sparkles } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { cn } from '../lib/utils';
 
@@ -9,7 +9,7 @@ export function QualitySelect({
   hasAtmos,
   probed,
   disabled,
-  onDownloadFormat,
+  onSelectFormat,
 }) {
   const visible = loading || (options && options.length > 0);
   const cachedCount = options.filter((o) => o.cached).length;
@@ -27,18 +27,18 @@ export function QualitySelect({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
               <Sparkles className="size-3.5 text-sky-400" aria-hidden="true" />
-              <span>Available Qualities</span>
+              <span>Select Quality</span>
             </span>
             <span className="text-[11px] text-zinc-500">
               {loading
-                ? 'Checking Amazon server...'
+                ? 'Checking available formats...'
                 : cachedCount > 0
-                  ? `${cachedCount} ready instantly · Tap to save`
+                  ? `${cachedCount} ready instantly`
                   : hasAtmos
-                    ? 'Tap to download · Atmos available'
+                    ? 'Atmos available'
                     : probed
-                      ? 'Exact server formats · Tap to download'
-                      : 'Tap any format to download'}
+                      ? 'Verified server formats'
+                      : 'Choose a quality'}
             </span>
           </div>
 
@@ -47,7 +47,7 @@ export function QualitySelect({
               {[0, 1, 2, 3].map((n) => (
                 <div
                   key={n}
-                  className="flex min-h-[58px] items-center justify-between rounded-xl border border-white/[0.07] bg-[#181B23] px-3"
+                  className="flex min-h-[60px] items-center justify-between rounded-xl border border-white/[0.07] bg-[#181B23] px-3"
                 >
                   <div className="flex flex-col gap-1.5">
                     <div className="h-3 w-20 animate-pulse rounded bg-white/[0.08]" />
@@ -58,7 +58,11 @@ export function QualitySelect({
               ))}
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-2">
+            <div
+              className="grid grid-cols-2 gap-2"
+              role="radiogroup"
+              aria-label="Select audio quality"
+            >
               {options.map((opt, idx) => {
                 const isSelected = selectedId === opt.id;
                 const isCached = Boolean(opt.cached);
@@ -67,6 +71,8 @@ export function QualitySelect({
                   <motion.button
                     key={opt.id}
                     type="button"
+                    role="radio"
+                    aria-checked={isSelected}
                     disabled={disabled}
                     initial={{ opacity: 0, y: 5 }}
                     animate={{ opacity: 1, y: 0 }}
@@ -77,79 +83,76 @@ export function QualitySelect({
                     }}
                     whileHover={disabled ? undefined : { y: -1 }}
                     whileTap={disabled ? undefined : { scale: 0.975 }}
-                    onClick={() => onDownloadFormat(opt.id)}
+                    onClick={() => onSelectFormat(opt.id)}
                     className={cn(
-                      'group flex min-h-[60px] cursor-pointer items-center justify-between gap-2 rounded-xl border p-2.5 text-left transition-colors duration-150 sm:p-3',
-                      isCached
-                        ? 'border-emerald-400/35 bg-emerald-500/[0.08] hover:border-emerald-400/60 hover:bg-emerald-500/[0.13]'
-                        : opt.phone_locked
-                          ? 'border-amber-400/25 bg-[#1C1A16] hover:border-amber-400/50 hover:bg-[#23201A]'
-                          : isSelected
-                            ? 'border-sky-400/50 bg-[#172230] hover:border-sky-400/70'
-                            : 'border-white/[0.08] bg-[#181B23] hover:border-sky-400/45 hover:bg-[#16202C]',
+                      'relative flex min-h-[62px] cursor-pointer flex-col items-start justify-center gap-1 overflow-hidden rounded-xl border p-2.5 text-left transition-colors duration-150 sm:p-3',
+                      isSelected && isCached
+                        ? 'border-emerald-400/70 bg-emerald-500/[0.14] ring-1 ring-emerald-400/30'
+                        : isSelected
+                          ? 'border-sky-400/70 bg-[#182433] ring-1 ring-sky-400/25'
+                          : isCached
+                            ? 'border-emerald-400/30 bg-emerald-500/[0.06] hover:border-emerald-400/55'
+                            : opt.phone_locked
+                              ? 'border-amber-400/25 bg-[#1C1A16] hover:border-amber-400/50'
+                              : 'border-white/[0.08] bg-[#181B23] hover:border-white/20 hover:bg-[#1D212B]',
                       'disabled:cursor-not-allowed disabled:opacity-55',
                     )}
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
+                    <div className="flex w-full items-center justify-between gap-1.5">
+                      <span
+                        className={cn(
+                          'truncate text-xs font-semibold',
+                          isSelected && isCached
+                            ? 'text-emerald-200'
+                            : isSelected
+                              ? 'text-sky-200'
+                              : isCached
+                                ? 'text-emerald-300'
+                                : 'text-zinc-100',
+                        )}
+                      >
+                        {opt.title}
+                      </span>
+
+                      {isCached ? (
                         <span
-                          className={cn(
-                            'truncate text-xs font-semibold',
-                            isCached
-                              ? 'text-emerald-200'
-                              : isSelected
-                                ? 'text-sky-200'
-                                : 'text-zinc-100 group-hover:text-sky-200',
-                          )}
+                          className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-zinc-950"
+                          title="Already cached (instant)"
                         >
-                          {opt.title}
+                          <Check className="size-2.5" strokeWidth={3} aria-hidden="true" />
                         </span>
+                      ) : isSelected ? (
+                        <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-sky-500 text-zinc-950">
+                          <Check className="size-2.5" strokeWidth={3} aria-hidden="true" />
+                        </span>
+                      ) : (
                         <span
                           className={cn(
                             'shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold',
-                            isCached
-                              ? 'bg-emerald-400/20 text-emerald-300'
-                              : opt.phone_locked
-                                ? 'bg-amber-400/15 text-amber-300'
-                                : opt.id === 'lossless-16'
-                                  ? 'bg-sky-400/15 text-sky-300'
-                                  : 'bg-white/[0.08] text-zinc-300',
+                            opt.phone_locked
+                              ? 'bg-amber-400/15 text-amber-300'
+                              : 'bg-white/[0.07] text-zinc-400',
                           )}
                         >
-                          {isCached ? 'Ready' : opt.tag}
+                          {opt.tag}
                         </span>
-                      </div>
-                      <p
-                        className={cn(
-                          'mt-0.5 truncate text-[10px] tabular-nums',
-                          isCached
-                            ? 'text-emerald-300/80'
-                            : opt.phone_locked
-                              ? 'text-amber-300/80'
-                              : 'text-zinc-400',
-                        )}
-                      >
-                        {isCached ? 'Already cached · Instant' : opt.detail}
-                      </p>
+                      )}
                     </div>
 
-                    <span
+                    <p
                       className={cn(
-                        'inline-flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors',
+                        'w-full truncate text-[10px] tabular-nums',
                         isCached
-                          ? 'bg-emerald-500 text-zinc-950'
+                          ? 'text-emerald-300/85'
                           : opt.phone_locked
-                            ? 'bg-amber-400/15 text-amber-300 group-hover:bg-amber-400 group-hover:text-zinc-950'
-                            : 'bg-sky-500/15 text-sky-300 group-hover:bg-sky-500 group-hover:text-zinc-950',
+                            ? 'text-amber-300/80'
+                            : isSelected
+                              ? 'text-sky-300/85'
+                              : 'text-zinc-400',
                       )}
-                      aria-label={isCached ? 'Instant cached download' : 'Download format'}
                     >
-                      {isCached ? (
-                        <Check className="size-3.5" strokeWidth={3} aria-hidden="true" />
-                      ) : (
-                        <Download className="size-3.5" aria-hidden="true" />
-                      )}
-                    </span>
+                      {isCached ? 'Already cached · Instant' : opt.detail}
+                    </p>
                   </motion.button>
                 );
               })}

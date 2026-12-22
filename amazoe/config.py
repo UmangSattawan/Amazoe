@@ -70,5 +70,5 @@ def low_ram_env() -> dict[str, str]:
     env["PYTHONUNBUFFERED"] = "1"
     env["MALLOC_ARENA_MAX"] = "2"
     env["OMP_NUM_THREADS"] = "1"
-    env.setdefault("ANTRA_RESOLVE_GRACE_S", "4")
+    env.setdefault("ANTRA_RESOLVE_GRACE_S", "2")
     return env

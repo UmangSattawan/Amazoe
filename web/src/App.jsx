@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Cloud, ShieldCheck, Sparkles } from 'lucide-react';
+import { AlertCircle, Cloud, Download, ShieldCheck, Sparkles } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   fetchAvailableFormats,
@@ -32,6 +32,26 @@ import { RecentHistory } from './components/RecentHistory';
 import { ServerPanel } from './components/ServerPanel';
 
 const MAX_POLL_RETRIES = 4;
+
+function ActiveEqBars({ dark = true }) {
+  return (
+    <span className="inline-flex h-3.5 items-center gap-[3px]" aria-hidden="true">
+      {[0, 0.14, 0.28].map((delay, i) => (
+        <motion.span
+          key={i}
+          className={`h-3.5 w-[2.5px] origin-center rounded-full ${dark ? 'bg-zinc-950' : 'bg-white'}`}
+          animate={{ scaleY: [0.35, 1, 0.45] }}
+          transition={{
+            duration: 0.7,
+            repeat: Infinity,
+            ease: 'easeInOut',
+            delay,
+          }}
+        />
+      ))}
+    </span>
+  );
+}
 
 export default function App() {
   const [url, setUrl] = useState('');
@@ -764,8 +784,49 @@ export default function App() {
             hasAtmos={hasAtmos}
             probed={formatsProbed}
             disabled={busy}
-            onDownloadFormat={handleDownloadFormat}
+            onSelectFormat={(fmtId) => {
+              if (busy) return;
+              setSelectedFormat(fmtId);
+              setError('');
+              setFiles([]);
+              setQualityLabel('');
+              setProgressState({ visible: false, progress: 0, label: '', eta: '', done: false });
+            }}
           />
+
+          <AnimatePresence initial={false}>
+            {activeFormatObj && !formatsLoading && (
+              <motion.button
+                key="confirm-download-btn"
+                type="button"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0, transition: { duration: 0.18, ease: 'easeOut' } }}
+                exit={{ opacity: 0, y: -4, transition: { duration: 0.12, ease: 'easeOut' } }}
+                whileHover={busy ? undefined : { y: -1 }}
+                whileTap={busy ? undefined : { scale: 0.985 }}
+                disabled={busy}
+                onClick={() => handleDownloadFormat(activeFormatObj.id)}
+                className={
+                  activeFormatObj.cached && !busy
+                    ? 'inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2.5 rounded-2xl bg-emerald-500 text-sm font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:cursor-wait disabled:opacity-75'
+                    : 'inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2.5 rounded-2xl bg-zinc-100 text-sm font-semibold text-zinc-950 transition-colors hover:bg-white disabled:cursor-wait disabled:opacity-75'
+                }
+              >
+                {busy ? (
+                  <ActiveEqBars />
+                ) : (
+                  <Download className="size-4" aria-hidden="true" />
+                )}
+                <span>
+                  {busy
+                    ? 'Downloading...'
+                    : activeFormatObj.cached
+                      ? `Download ${activeFormatObj.title} (Instant)`
+                      : `Download ${activeFormatObj.title}`}
+                </span>
+              </motion.button>
+            )}
+          </AnimatePresence>
 
           <ProgressPanel
             visible={progressState.visible}
