@@ -15,13 +15,22 @@ export async function fetchAvailableFormats(url, signal) {
   return data;
 }
 
-export async function searchAmazonSongs(query, signal) {
-  const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`, { signal });
+export async function searchAmazonSongs(query, page = 1, signal) {
+  const params = new URLSearchParams({
+    q: query,
+    page: String(page),
+    limit: '14',
+  });
+  const res = await fetch(`/api/search?${params.toString()}`, { signal });
   const data = await parseJsonSafe(res);
   if (!res.ok) {
     throw new Error(data.error || 'Could not search Amazon Music right now.');
   }
-  return data.results || [];
+  return {
+    results: data.results || [],
+    page: data.page || page,
+    hasMore: Boolean(data.has_more),
+  };
 }
 
 export async function fetchPreview(url, signal) {

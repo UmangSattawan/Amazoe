@@ -1,4 +1,4 @@
-"""Probe exact available Amazon Music formats & sample rates via the mirror API."""
+"""Probe exact available Amazon Music formats & merge live shared cache flags."""
 
 import re
 import threading
@@ -7,6 +7,8 @@ import urllib.parse
 from typing import Any
 
 import requests
+
+from amazoe.cache import get_cached_formats
 
 MANIFEST_URL = (
     "https://gist.githubusercontent.com/anandprtp/fdc2c16b7bfdc2d337fbc86161b79371/raw"
@@ -61,6 +63,31 @@ def _fmt_khz(sample_rate: int | None) -> str:
     return f"{khz:g}kHz"
 
 
+def _attach_live_cache(url: str, result: dict[str, Any]) -> dict[str, Any]:
+    """Overlay fresh server-side 48h cache status (✓) without polluting probe cache."""
+    cached_map = get_cached_formats(url)
+    formats: list[dict[str, Any]] = []
+    for fmt in result.get("formats", []):
+        copy = dict(fmt)
+        exp = cached_map.get(copy["id"])
+        copy["cached"] = exp is not None
+        copy["cached_expires_at"] = exp
+        formats.append(copy)
+
+    best_id = formats[0]["id"] if formats else None
+    best_label = (
+        f"{formats[0]['title']} · {formats[0]['detail'].split(' · ')[0]}"
+        if formats
+        else ""
+    )
+    return {
+        **result,
+        "formats": formats,
+        "best_format_id": best_id,
+        "best_quality_label": best_label,
+    }
+
+
 def _fallback_formats() -> dict[str, Any]:
     return {
         "ok": True,
@@ -72,7 +99,7 @@ def _fallback_formats() -> dict[str, Any]:
             {
                 "id": "lossless-16",
                 "title": "FLAC 16-bit",
-                "detail": "CD Lossless · Phone-safe",
+                "detail": "16-bit / 44.1kHz · Phone-safe",
                 "tag": "CD",
                 "sample_rate": 44100,
                 "phone_locked": False,
@@ -88,7 +115,7 @@ def _fallback_formats() -> dict[str, Any]:
             {
                 "id": "mp3",
                 "title": "MP3 320k",
-                "detail": "Universal compact",
+                "detail": "Universal · Small file",
                 "tag": "320k",
                 "sample_rate": 48000,
                 "phone_locked": False,
@@ -98,16 +125,16 @@ def _fallback_formats() -> dict[str, Any]:
 
 
 def probe_amazon_formats(url: str) -> dict[str, Any]:
-    """Return real available download formats for an Amazon Music URL."""
+    """Return real available download formats for an Amazon Music URL with live cache flags."""
     asin = extract_amazon_asin(url)
     if not asin:
-        return _fallback_formats()
+        return _attach_live_cache(url, _fallback_formats())
 
     now = time.monotonic()
     with _LOCK:
         cached = _PROBE_CACHE.get(asin)
         if cached and (now - cached[0]) < _PROBE_TTL:
-            return dict(cached[1])
+            return _attach_live_cache(url, cached[1])
 
     try:
         amz_base, api_key = _get_manifest_creds()
@@ -117,15 +144,15 @@ def probe_amazon_formats(url: str) -> dict[str, Any]:
             timeout=10,
         )
         if resp.status_code != 200:
-            return _fallback_formats()
+            return _attach_live_cache(url, _fallback_formats())
         payload = resp.json() or {}
     except Exception:
-        return _fallback_formats()
+        return _attach_live_cache(url, _fallback_formats())
 
     raw_formats = [str(f).lower() for f in (payload.get("formats") or [])]
     quality_map = payload.get("quality") or {}
     if not raw_formats:
-        return _fallback_formats()
+        return _attach_live_cache(url, _fallback_formats())
 
     options: list[dict[str, Any]] = []
 
@@ -163,7 +190,6 @@ def probe_amazon_formats(url: str) -> dict[str, Any]:
             }
         )
 
-    # Offer compact lossy tiers whenever any playable stream exists
     if any(f in raw_formats for f in ("flac-24", "flac-16", "opus", "opus-ld")):
         options.append(
             {
@@ -187,7 +213,7 @@ def probe_amazon_formats(url: str) -> dict[str, Any]:
         )
 
     if not options:
-        return _fallback_formats()
+        return _attach_live_cache(url, _fallback_formats())
 
     result = {
         "ok": True,
@@ -201,4 +227,4 @@ def probe_amazon_formats(url: str) -> dict[str, Any]:
         if len(_PROBE_CACHE) > 200:
             _PROBE_CACHE.pop(next(iter(_PROBE_CACHE)), None)
         _PROBE_CACHE[asin] = (now, dict(result))
-    return result
+    return _attach_live_cache(url, result)

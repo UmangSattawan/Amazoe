@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Cloud, Search, ShieldCheck, Sparkles } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, Cloud, ShieldCheck, Sparkles } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   fetchAvailableFormats,
@@ -36,14 +36,19 @@ const MAX_POLL_RETRIES = 4;
 export default function App() {
   const [url, setUrl] = useState('');
   const [selectedUrl, setSelectedUrl] = useState('');
+  const [selectedFormat, setSelectedFormat] = useState('');
   const [lastFormat, setLastFormat] = useState('lossless-16');
   const [busy, setBusy] = useState(false);
 
   const [hint, setHint] = useState(null);
   const [error, setError] = useState('');
 
-  // Search state
+  // Search + pagination state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchPage, setSearchPage] = useState(1);
+  const [searchHasMore, setSearchHasMore] = useState(false);
   const [searchLoading, setSearchLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [searchDone, setSearchDone] = useState(false);
   const [searchResults, setSearchResults] = useState([]);
 
@@ -135,6 +140,40 @@ export default function App() {
     };
   }, [refreshHealth, stopPolling]);
 
+  // Merge server-reported cached flags with browser's 48h localStorage cache
+  const mergedFormats = useMemo(() => {
+    const target = (selectedUrl || url).trim();
+    return availableFormats.map((opt) => {
+      const localHit = target ? Boolean(findCachedHistory(target, opt.id)) : false;
+      return {
+        ...opt,
+        cached: Boolean(opt.cached || localHit),
+      };
+    });
+  }, [availableFormats, history, selectedUrl, url]);
+
+  // Compute the exact quality badge shown on the big TrackPreview card
+  const activeFormatObj = useMemo(() => {
+    if (mergedFormats.length === 0) return null;
+    if (selectedFormat) {
+      const match = mergedFormats.find((f) => f.id === selectedFormat);
+      if (match) return match;
+    }
+    // Default to highest available quality (index 0)
+    return mergedFormats[0];
+  }, [mergedFormats, selectedFormat]);
+
+  const previewBadgeLabel = useMemo(() => {
+    if (qualityLabel && files.length > 0) return qualityLabel;
+    if (activeFormatObj) {
+      const shortDetail = activeFormatObj.detail?.split(' · ')[0] || '';
+      return shortDetail && !shortDetail.includes('(')
+        ? `${activeFormatObj.title} · ${shortDetail}`
+        : activeFormatObj.title;
+    }
+    return 'Amazon Music';
+  }, [activeFormatObj, files.length, qualityLabel]);
+
   const loadFormatsForUrl = useCallback(async (targetUrl) => {
     const cleanUrl = String(targetUrl || '').trim();
     if (!isAmazonMusicUrl(cleanUrl)) return;
@@ -145,22 +184,29 @@ export default function App() {
 
     setFormatsLoading(true);
     setAvailableFormats([]);
+    setSelectedFormat('');
     setFormatsProbed(false);
     setHasAtmos(false);
 
     try {
       const data = await fetchAvailableFormats(cleanUrl, controller.signal);
       if (cleanUrl !== urlRef.current.trim()) return;
-      setAvailableFormats(data.formats || []);
+      const fmts = data.formats || [];
+      setAvailableFormats(fmts);
       setFormatsProbed(Boolean(data.probed));
       setHasAtmos(Boolean(data.has_atmos));
+      if (fmts.length > 0) {
+        setSelectedFormat(data.best_format_id || fmts[0].id);
+      }
     } catch (err) {
       if (err?.name === 'AbortError') return;
       if (cleanUrl !== urlRef.current.trim()) return;
-      setAvailableFormats([
-        { id: 'lossless-16', title: 'FLAC 16-bit', detail: 'CD Lossless · Phone-safe', tag: 'CD', phone_locked: false },
-        { id: 'mp3', title: 'MP3 320k', detail: 'Universal compact', tag: '320k', phone_locked: false },
-      ]);
+      const fallback = [
+        { id: 'lossless-16', title: 'FLAC 16-bit', detail: '16-bit / 44.1kHz · Phone-safe', tag: 'CD', phone_locked: false, cached: false },
+        { id: 'mp3', title: 'MP3 320k', detail: 'Universal · Small file', tag: '320k', phone_locked: false, cached: false },
+      ];
+      setAvailableFormats(fallback);
+      setSelectedFormat('lossless-16');
       setFormatsProbed(false);
     } finally {
       if (cleanUrl === urlRef.current.trim()) {
@@ -177,19 +223,24 @@ export default function App() {
     const controller = new AbortController();
     searchAbortRef.current = controller;
 
+    setSearchQuery(q);
+    setSearchPage(1);
+    setSearchHasMore(false);
     setSearchLoading(true);
     setSearchDone(false);
     setError('');
 
     try {
-      const hits = await searchAmazonSongs(q, controller.signal);
+      const { results: hits, hasMore } = await searchAmazonSongs(q, 1, controller.signal);
       if (q !== urlRef.current.trim()) return;
       setSearchResults(hits);
+      setSearchHasMore(hasMore);
       setSearchDone(true);
     } catch (err) {
       if (err?.name === 'AbortError') return;
       if (q !== urlRef.current.trim()) return;
       setSearchResults([]);
+      setSearchHasMore(false);
       setSearchDone(true);
     } finally {
       if (q === urlRef.current.trim()) {
@@ -198,6 +249,26 @@ export default function App() {
     }
   }, []);
 
+  const handleLoadMore = useCallback(async () => {
+    if (loadingMore || !searchHasMore || !searchQuery) return;
+    const nextPage = searchPage + 1;
+    setLoadingMore(true);
+    try {
+      const { results: moreHits, hasMore } = await searchAmazonSongs(searchQuery, nextPage);
+      setSearchResults((prev) => {
+        const seen = new Set(prev.map((item) => item.asin));
+        const unique = moreHits.filter((item) => !seen.has(item.asin));
+        return [...prev, ...unique];
+      });
+      setSearchPage(nextPage);
+      setSearchHasMore(hasMore);
+    } catch {
+      setSearchHasMore(false);
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loadingMore, searchHasMore, searchPage, searchQuery]);
+
   const runPreviewAndProbe = useCallback(async (rawUrl) => {
     const trimmed = String(rawUrl || '').trim();
     if (!isAmazonMusicUrl(trimmed)) return;
@@ -205,6 +276,8 @@ export default function App() {
 
     lastPreviewUrlRef.current = trimmed;
     setSelectedUrl(trimmed);
+    setQualityLabel('');
+    setFiles([]);
     previewAbortRef.current?.abort();
     const controller = new AbortController();
     previewAbortRef.current = controller;
@@ -254,9 +327,11 @@ export default function App() {
     searchAbortRef.current?.abort();
     setSearchResults([]);
     setSearchDone(false);
+    setSearchHasMore(false);
     setSearchLoading(false);
     setError('');
     setFiles([]);
+    setQualityLabel('');
     setProgressState({ visible: false, progress: 0, label: '', eta: '', done: false });
 
     urlRef.current = targetUrl;
@@ -271,7 +346,6 @@ export default function App() {
       platform: 'Amazon Music',
     });
 
-    // Immediately probe exact available formats from Amazon mirror!
     loadFormatsForUrl(targetUrl);
   }, [loadFormatsForUrl]);
 
@@ -286,6 +360,10 @@ export default function App() {
     if (!trimmed) {
       lastPreviewUrlRef.current = '';
       setSelectedUrl('');
+      setSelectedFormat('');
+      setQualityLabel('');
+      setFiles([]);
+      setProgressState({ visible: false, progress: 0, label: '', eta: '', done: false });
       previewAbortRef.current?.abort();
       formatsAbortRef.current?.abort();
       searchAbortRef.current?.abort();
@@ -294,6 +372,7 @@ export default function App() {
       setAvailableFormats([]);
       setSearchLoading(false);
       setSearchDone(false);
+      setSearchHasMore(false);
       setSearchResults([]);
       setTrack(null);
       return;
@@ -303,6 +382,7 @@ export default function App() {
       searchAbortRef.current?.abort();
       setSearchLoading(false);
       setSearchDone(false);
+      setSearchHasMore(false);
       setSearchResults([]);
       setPreviewLoading(true);
       previewTimerRef.current = setTimeout(() => runPreviewAndProbe(trimmed), 350);
@@ -312,19 +392,23 @@ export default function App() {
       setAvailableFormats([]);
       setSearchLoading(false);
       setSearchDone(false);
+      setSearchHasMore(false);
       setSearchResults([]);
       setTrack(null);
       showHint('Amazon Music links only — or type a song name to search!', true);
     } else if (trimmed.length >= 2) {
       setTrack(null);
+      setQualityLabel('');
+      setFiles([]);
       setPreviewLoading(false);
       setFormatsLoading(false);
       setAvailableFormats([]);
       setSelectedUrl('');
-      searchTimerRef.current = setTimeout(() => runSearch(trimmed), 550);
+      searchTimerRef.current = setTimeout(() => runSearch(trimmed), 500);
     } else {
       setSearchResults([]);
       setSearchDone(false);
+      setSearchHasMore(false);
       setSearchLoading(false);
     }
   };
@@ -384,11 +468,15 @@ export default function App() {
     lastPreviewUrlRef.current = '';
     setUrl('');
     setSelectedUrl('');
+    setSelectedFormat('');
     setPreviewLoading(false);
     setFormatsLoading(false);
     setAvailableFormats([]);
     setFormatsProbed(false);
     setHasAtmos(false);
+    setSearchQuery('');
+    setSearchPage(1);
+    setSearchHasMore(false);
     setSearchLoading(false);
     setSearchDone(false);
     setSearchResults([]);
@@ -400,6 +488,12 @@ export default function App() {
     setQualityLabel('');
     inputRef.current?.focus();
   };
+
+  const markFormatCachedLocally = useCallback((fmtId) => {
+    setAvailableFormats((prev) =>
+      prev.map((opt) => (opt.id === fmtId ? { ...opt, cached: true } : opt)),
+    );
+  }, []);
 
   const schedulePoll = useCallback(
     (jobId, targetUrl, chosenFmt, attempt = 0) => {
@@ -447,6 +541,7 @@ export default function App() {
             const doneFiles = s.files || [];
             setFiles(doneFiles);
             if (doneFiles.length > 0 && doneFiles[0]?.storage === 'tmpfiles') {
+              markFormatCachedLocally(chosenFmt);
               const expireSec = Number(doneFiles[0].expires_in_sec) || 172800;
               const expiresAt = s.expires_at
                 ? s.expires_at * 1000
@@ -501,7 +596,7 @@ export default function App() {
         }
       }, delayMs);
     },
-    [refreshHealth, stopPolling],
+    [markFormatCachedLocally, refreshHealth, stopPolling],
   );
 
   const handleDownloadFormat = useCallback(
@@ -509,7 +604,9 @@ export default function App() {
       const targetUrl = (selectedUrl || url).trim();
       if (!isAmazonMusicUrl(targetUrl)) return;
 
+      setSelectedFormat(chosenFmt);
       setLastFormat(chosenFmt);
+
       // Instant local 48h cache hit — zero server load!
       const localCached = findCachedHistory(targetUrl, chosenFmt);
       if (localCached) {
@@ -599,17 +696,11 @@ export default function App() {
     runSearch(trimmed);
   };
 
-  const trimmedInput = url.trim();
-  const showSearchButton =
-    trimmedInput.length >= 2 &&
-    !isAmazonMusicUrl(trimmedInput) &&
-    !/^https?:\/\//i.test(trimmedInput) &&
-    !busy;
   const cloudEnabled = health?.temp_storage?.enabled !== false;
 
   return (
-    <div className="paper-canvas flex min-h-dvh w-full flex-col items-center px-4 py-6 pb-[calc(32px+env(safe-area-inset-bottom))] sm:py-10">
-      <div className="flex w-full max-w-[540px] flex-col gap-5">
+    <div className="paper-canvas flex min-h-dvh w-full flex-col items-center px-3 py-5 pb-[calc(28px+env(safe-area-inset-bottom))] sm:px-4 sm:py-10">
+      <div className="flex w-full max-w-[540px] flex-col gap-4 sm:gap-5">
         <StudioHeader
           status={serverStatus}
           ramPercent={health?.ram_percent ?? 0}
@@ -620,13 +711,13 @@ export default function App() {
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.24, delay: 0.04, ease: 'easeOut' }}
-          className="flex flex-col gap-1.5 pt-1 text-center"
+          className="flex flex-col gap-1 pt-0.5 text-center"
         >
           <h1 className="text-balance text-2xl font-bold text-zinc-100 sm:text-3xl">
             Lossless Amazon Music.
           </h1>
-          <p className="mx-auto max-w-md text-pretty text-sm text-zinc-400">
-            Search any song, see real server qualities, and tap to download instantly.
+          <p className="mx-auto max-w-md text-pretty text-xs text-zinc-400 sm:text-sm">
+            Search any song, check real server qualities, and save cached tracks instantly.
           </p>
         </motion.div>
 
@@ -634,7 +725,7 @@ export default function App() {
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.26, delay: 0.07, ease: 'easeOut' }}
-          className="studio-card flex flex-col gap-5 rounded-3xl p-5 sm:p-6"
+          className="studio-card flex flex-col gap-4 rounded-3xl p-4 sm:gap-5 sm:p-6"
         >
           <LinkInput
             inputRef={inputRef}
@@ -648,31 +739,28 @@ export default function App() {
             onEnter={handleEnter}
           />
 
-          {showSearchButton && (
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.985 }}
-              onClick={handleEnter}
-              className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-zinc-100 text-sm font-semibold text-zinc-950 transition-colors hover:bg-white"
-            >
-              <Search className="size-4" aria-hidden="true" />
-              <span>Search Amazon Music</span>
-            </motion.button>
-          )}
-
           <SearchResults
             loading={searchLoading}
+            loadingMore={loadingMore}
             searched={searchDone}
+            hasMore={searchHasMore}
             results={searchResults}
             disabled={busy}
             onSelect={handleSelectSearchResult}
+            onLoadMore={handleLoadMore}
           />
 
-          <TrackPreview loading={previewLoading} track={track} />
+          <TrackPreview
+            loading={previewLoading}
+            track={track}
+            qualityBadge={previewBadgeLabel}
+            isCached={Boolean(activeFormatObj?.cached)}
+          />
 
           <QualitySelect
             loading={formatsLoading}
-            options={availableFormats}
+            options={mergedFormats}
+            selectedId={activeFormatObj?.id || selectedFormat}
             hasAtmos={hasAtmos}
             probed={formatsProbed}
             disabled={busy}
@@ -709,19 +797,19 @@ export default function App() {
             fallbackFormat={lastFormat}
           />
 
-          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 border-t border-white/[0.06] pt-3.5 text-[11px] text-zinc-500">
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 border-t border-white/[0.06] pt-3 text-[11px] text-zinc-500">
             <span className="inline-flex items-center gap-1">
               <Sparkles className="size-3 text-sky-400" aria-hidden="true" />
               Real server formats
             </span>
             <span className="inline-flex items-center gap-1">
               <ShieldCheck className="size-3 text-sky-400" aria-hidden="true" />
-              Clean filenames &amp; tags
+              Clean filenames
             </span>
             {cloudEnabled && (
               <span className="inline-flex items-center gap-1">
                 <Cloud className="size-3 text-sky-400" aria-hidden="true" />
-                48h tmpfiles cache
+                48h instant cache
               </span>
             )}
           </div>

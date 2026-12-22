@@ -13,8 +13,10 @@ export function LinkInput({
   onClear,
   onEnter,
 }) {
-  const hasValue = value.trim().length > 0;
-  const isUrl = isAmazonMusicUrl(value);
+  const trimmed = value.trim();
+  const hasValue = trimmed.length > 0;
+  const isUrl = isAmazonMusicUrl(trimmed);
+  const isSearchText = hasValue && !isUrl && !/^https?:\/\//i.test(trimmed);
 
   return (
     <div className="flex flex-col gap-2">
@@ -26,7 +28,7 @@ export function LinkInput({
           Search Song or Paste Link
         </label>
         <span className="text-[11px] text-zinc-500">
-          {isUrl ? 'Amazon link detected' : 'Direct tap-to-download'}
+          {isUrl ? 'Amazon link' : 'Popular & latest first'}
         </span>
       </div>
 
@@ -55,25 +57,40 @@ export function LinkInput({
               onEnter();
             }
           }}
-          placeholder="Search song name or paste Amazon link..."
+          placeholder="Search song name or paste link..."
           className={cn(
-            'h-13 w-full rounded-2xl border border-white/[0.08] bg-[#181B23] pr-24 pl-10 text-base text-zinc-100 placeholder:text-zinc-500 outline-none transition-colors duration-150',
+            'h-[50px] w-full rounded-2xl border border-white/[0.08] bg-[#181B23] pl-10 text-base text-zinc-100 placeholder:text-zinc-500 outline-none transition-colors duration-150',
+            isSearchText ? 'pr-[88px]' : 'pr-24',
             'focus:border-sky-400/60 focus:bg-[#1B1F29]',
             'disabled:cursor-not-allowed disabled:opacity-60',
           )}
         />
 
         {hasValue ? (
-          <motion.button
-            type="button"
-            whileTap={{ scale: 0.94 }}
-            disabled={disabled}
-            onClick={onClear}
-            aria-label="Clear search"
-            className="absolute right-2 inline-flex size-9 cursor-pointer items-center justify-center rounded-xl border border-white/10 bg-[#222631] text-zinc-300 transition-colors hover:bg-[#2A2F3D] hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <X className="size-4" />
-          </motion.button>
+          <div className="absolute right-2 flex items-center gap-1">
+            {isSearchText && (
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.94 }}
+                disabled={disabled}
+                onClick={onEnter}
+                aria-label="Search songs"
+                className="inline-flex size-9 cursor-pointer items-center justify-center rounded-xl bg-zinc-100 text-zinc-950 transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Search className="size-4" />
+              </motion.button>
+            )}
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.94 }}
+              disabled={disabled}
+              onClick={onClear}
+              aria-label="Clear search"
+              className="inline-flex size-9 cursor-pointer items-center justify-center rounded-xl border border-white/10 bg-[#222631] text-zinc-300 transition-colors hover:bg-[#2A2F3D] hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <X className="size-4" />
+            </motion.button>
+          </div>
         ) : (
           <motion.button
             type="button"

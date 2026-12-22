@@ -1,9 +1,11 @@
-"""In-memory job state, 48h link cache, bounded logs, ETA estimator, and cleanup."""
+"""In-memory job state, ASIN-normalized 48h link cache, bounded logs, and cleanup."""
 
 import gc
+import re
 import shutil
 import threading
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 from typing import Any
@@ -22,12 +24,31 @@ DOWNLOAD_LOCK = threading.Semaphore(1)  # 1 active job protects low-RAM environm
 # Lightweight metadata-only cache of active tmpfiles.org links (0 bytes on disk)
 LINK_CACHE: dict[str, dict[str, Any]] = {}
 LINK_CACHE_LOCK = threading.Lock()
-MAX_CACHED_LINKS = 200
+MAX_CACHED_LINKS = 250
+MAX_JOB_RUNTIME_SEC = 180.0
+
+_ASIN_PATH_RE = re.compile(r"/(?:tracks|albums)/(B[0-9A-Z]{9})", re.I)
+
+
+def _extract_track_identity(url: str) -> str:
+    """Normalize Amazon Music URLs across storefronts by ASIN (prefers ?trackAsin=)."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    parsed = urllib.parse.urlparse(raw)
+    qs = urllib.parse.parse_qs(parsed.query)
+    track_asin = (qs.get("trackAsin") or [""])[0].strip().upper()
+    if re.fullmatch(r"B[0-9A-Z]{9}", track_asin):
+        return f"asin:{track_asin}"
+    m = _ASIN_PATH_RE.search(parsed.path)
+    if m:
+        return f"asin:{m.group(1).upper()}"
+    return raw.split("?", 1)[0].rstrip("/").lower()
 
 
 def _cache_key(url: str, fmt: str) -> str:
-    clean_url = (url or "").strip().split("?", 1)[0].rstrip("/").lower()
-    return f"{clean_url}|{(fmt or '').strip().lower()}"
+    ident = _extract_track_identity(url)
+    return f"{ident}|{(fmt or '').strip().lower()}"
 
 
 def get_cached_result(url: str, fmt: str) -> dict[str, Any] | None:
@@ -42,6 +63,30 @@ def get_cached_result(url: str, fmt: str) -> dict[str, Any] | None:
             LINK_CACHE.pop(key, None)
             return None
         return dict(entry)
+
+
+def get_cached_formats(url: str) -> dict[str, float]:
+    """Return {fmt_id: expires_at} for every active cached format matching this track."""
+    ident = _extract_track_identity(url)
+    if not ident:
+        return {}
+    prefix = f"{ident}|"
+    now = time.time()
+    found: dict[str, float] = {}
+    with LINK_CACHE_LOCK:
+        expired_keys: list[str] = []
+        for k, v in LINK_CACHE.items():
+            exp = v.get("expires_at", 0)
+            if exp <= now + 60:
+                expired_keys.append(k)
+                continue
+            if k.startswith(prefix):
+                fmt_id = k[len(prefix):]
+                if fmt_id:
+                    found[fmt_id] = exp
+        for k in expired_keys:
+            LINK_CACHE.pop(k, None)
+    return found
 
 
 def set_cached_result(
@@ -61,7 +106,6 @@ def set_cached_result(
         "expires_at": now + ttl_sec,
     }
     with LINK_CACHE_LOCK:
-        # Prune expired entries first
         expired = [k for k, v in LINK_CACHE.items() if v.get("expires_at", 0) <= now]
         for k in expired:
             LINK_CACHE.pop(k, None)
@@ -69,9 +113,6 @@ def set_cached_result(
             oldest = next(iter(LINK_CACHE))
             LINK_CACHE.pop(oldest, None)
         LINK_CACHE[key] = record
-
-
-MAX_JOB_RUNTIME_SEC = 180.0
 
 
 def _expire_stale_jobs_locked(now: float) -> None:

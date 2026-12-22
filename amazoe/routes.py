@@ -30,7 +30,7 @@ from amazoe.config import (
 from amazoe.health import get_system_health
 from amazoe.preview import fetch_url_preview
 from amazoe.probe import probe_amazon_formats
-from amazoe.search import search_amazon_music
+from amazoe.search import search_amazon_music_page
 from amazoe.uploader import extract_tmpfiles_download_url
 from amazoe.worker import run_download_job
 
@@ -57,12 +57,28 @@ def api_search():
         return ("", 204)
     query = (request.args.get("q") or "").strip()
     if len(query) < 2:
-        return jsonify({"ok": False, "error": "Enter at least 2 characters to search.", "results": []}), 400
+        return jsonify({"ok": False, "error": "Enter at least 2 characters to search.", "results": [], "has_more": False}), 400
     try:
-        results = search_amazon_music(query, limit=8)
-        return jsonify({"ok": True, "query": query, "results": results})
+        page = max(1, min(6, int(request.args.get("page") or 1)))
+    except ValueError:
+        page = 1
+    try:
+        limit = max(1, min(20, int(request.args.get("limit") or 14)))
+    except ValueError:
+        limit = 14
+    try:
+        data = search_amazon_music_page(query, page=page, limit=limit)
+        return jsonify(
+            {
+                "ok": True,
+                "query": query,
+                "page": data["page"],
+                "has_more": data["has_more"],
+                "results": data["results"],
+            }
+        )
     except Exception:
-        return jsonify({"ok": False, "error": "Search temporarily unavailable.", "results": []}), 502
+        return jsonify({"ok": False, "error": "Search temporarily unavailable.", "results": [], "has_more": False}), 502
 
 
 @bp.route("/api/preview", methods=["POST", "OPTIONS"])
